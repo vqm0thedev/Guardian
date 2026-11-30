@@ -51,11 +51,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Owns every PlayerView, schedules flood-casts on worker threads and pushes reveal/hide diffs to clients. */
 public final class GuardianManager {
+    private static final long RESEND_TIME_BUDGET_NANOS = 3_000_000L;
     private static final Map<UUID, PlayerView> VIEWS = new ConcurrentHashMap<>();
     private static final ConcurrentLinkedQueue<Result> RESULTS = new ConcurrentLinkedQueue<>();
     private static ThreadPoolExecutor workers;
     private static volatile long tick;
     private static int resendCountdown;
+    private static int resendCursor;
 
     public static volatile long computeCount, lastComputeNanos, instantPatches, explosionPredictions, recoveries, pistonSyncs,
             collisionReveals, stuckFixes;
@@ -298,11 +300,13 @@ public final class GuardianManager {
         while ((r = RESULTS.poll()) != null) applyResult(r);
 
         List<Candidate> candidates = new ArrayList<>();
+        List<PlayerView> resendViews = new ArrayList<>();
         int inFlight = 0;
         int pistonBudget = cfg.pistonSyncPerTick;
         for (Player player : Bukkit.getOnlinePlayers()) {
             PlayerView v = getOrCreate(player);
             ServerLevel level = level(player.getWorld());
+            resendViews.add(v);
 
             v.velX = player.getX() - v.lastX;
             v.velY = player.getY() - v.lastY;
@@ -311,14 +315,13 @@ public final class GuardianManager {
             v.lastY = player.getY();
             v.lastZ = player.getZ();
 
-            if (refresh(v)) scheduleResendAll(v);
+            if (refresh(v)) scheduleResendAll(v, false);
             if (!v.active()) {
                 v.pendingOpen.clear();
                 if (v.reveal != null) {
                     v.reveal = null;
                     scheduleResendAll(v);
                 }
-                processResends(v, level, cfg);
                 continue;
             }
             boolean above = separationActive(v, cfg) && isAboveGround(level, player.getX(), player.getEyeLocation().getY(), player.getZ(), cfg, v.aboveGround, 1.5);
@@ -342,7 +345,6 @@ public final class GuardianManager {
             }
             if (v.effective() != v) {
                 mirrorTick(v, level, cfg);
-                processResends(v, level, cfg);
                 continue;
             }
             if (!v.pendingOpen.isEmpty()) instantReveal(v, level, cfg);
@@ -375,7 +377,6 @@ public final class GuardianManager {
                     candidates.add(new Candidate(v, prio));
                 }
             }
-            processResends(v, level, cfg);
         }
 
         if (!candidates.isEmpty()) {
@@ -389,6 +390,7 @@ public final class GuardianManager {
                 inFlight++;
             }
         }
+        processResends(resendViews, cfg);
     }
 
     private static FloodCaster.Predict predictFor(PlayerView v, GuardianConfig cfg) {
@@ -1094,11 +1096,15 @@ public final class GuardianManager {
     // ------------------------------------------------------------------ full re-sends
 
     static void scheduleResendAll(PlayerView v) {
+        scheduleResendAll(v, true);
+    }
+
+    private static void scheduleResendAll(PlayerView v, boolean computeImmediately) {
         v.statResendAll++;
         v.generation++;
         v.inFlight = false;
         v.dirty = true;
-        if (v.active() && v.reveal == null) computeNow(v, level(v.player.getWorld()));
+        if (computeImmediately && v.active() && v.reveal == null) computeNow(v, level(v.player.getWorld()));
         int pcx = v.player.getLocation().getBlockX() >> 4, pcz = v.player.getLocation().getBlockZ() >> 4;
         v.resendQueue.clear();
         v.resendPending.clear();
@@ -1119,20 +1125,34 @@ public final class GuardianManager {
         }
     }
 
-    private static void processResends(PlayerView v, ServerLevel level, GuardianConfig cfg) {
-        if (v.resendQueue.isEmpty()) return;
-        int sent = 0, take = 0;
+    private static void processResends(List<PlayerView> views, GuardianConfig cfg) {
+        if (views.isEmpty()) return;
+        int budget = LoadGovernor.chunkResendBudget();
+        int index = resendCursor % views.size();
+        long deadline = System.nanoTime() + RESEND_TIME_BUDGET_NANOS;
+        for (int visited = 0; visited < views.size(); visited++) {
+            PlayerView view = views.get(index);
+            index = (index + 1) % views.size();
+            if (view.resendQueue.isEmpty() || (view.active() && view.effective().reveal == null)) continue;
+            budget -= processResends(view, level(view.player.getWorld()), Math.min(cfg.resendChunksPerTick, budget), deadline);
+            if (budget == 0 || System.nanoTime() - deadline >= 0) break;
+        }
+        resendCursor = index;
+    }
+
+    private static int processResends(PlayerView v, ServerLevel level, int limit, long deadline) {
+        int take = 0;
         BlockReader r = BlockReader.live(level);
-        while (sent < cfg.resendChunksPerTick && take < v.resendQueue.size()) {
+        while (take < limit && take < v.resendQueue.size() && (take == 0 || System.nanoTime() - deadline < 0)) {
             long key = v.resendQueue.getLong(take++);
             if (!v.resendPending.remove(key) || !v.sentChunks.contains(key)) continue;
             LevelChunk chunk = level.getChunkSource().getChunkAtIfLoadedImmediately(ChunkPos.getX(key), ChunkPos.getZ(key));
             if (chunk == null) continue;
-            sent++;
             dropQueued(v, ChunkPos.getX(key), ChunkPos.getZ(key));
             PacketInterceptor.sendTrusted(v, ChunkObfuscator.build(v, level, chunk, r));
         }
         v.resendQueue.removeElements(0, take);
+        return take;
     }
 
     public static void requestResendEveryone() {
@@ -1147,7 +1167,7 @@ public final class GuardianManager {
             refresh(v);
             v.reveal = null;
             v.overlay = null;
-            scheduleResendAll(v);
+            scheduleResendAll(v, false);
         }
     }
 }

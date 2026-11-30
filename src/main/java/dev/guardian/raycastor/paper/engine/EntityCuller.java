@@ -2,7 +2,6 @@ package dev.guardian.raycastor.paper.engine;
 
 import dev.guardian.raycastor.paper.GuardianConfig;
 import dev.guardian.raycastor.paper.GuardianPlugin;
-import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -40,7 +39,6 @@ public final class EntityCuller {
         final Vec3[] eyes;
         final List<Target> targets = new ArrayList<>();
         final List<Entity> exempt = new ArrayList<>();
-        IntOpenHashSet alive;
         ChunkGrid grid;
         int[] results;
 
@@ -72,9 +70,6 @@ public final class EntityCuller {
             List<Player> players = w.getPlayers();
             if (players.isEmpty()) continue;
             ServerLevel level = GuardianManager.level(w);
-            List<Entity> all = new ArrayList<>();
-            for (Entity e : level.getAllEntities()) all.add(e);
-
             List<Runnable> tasks = new ArrayList<>();
             List<Job> jobs = new ArrayList<>();
             for (Player p : players) {
@@ -89,7 +84,7 @@ public final class EntityCuller {
                     // spectate POV: see exactly the entities the target's client has
                     ServerPlayer me = v.handle();
                     ServerPlayer target = eff.player != null ? eff.handle() : null;
-                    for (Entity e : all) {
+                    for (Entity e : level.getAllEntities()) {
                         if (e == me) continue;
                         boolean visible = e == target || isSpectateTag(e) || eff.entityState.get(e.getId()) != 0;
                         apply(v, e, visible);
@@ -99,10 +94,8 @@ public final class EntityCuller {
                 ServerPlayer sp = v.handle();
                 Job job = new Job(v, eyes(sp));
                 long context = viewKey(job.eyes, v.blockEpoch, (now + (v.uuid.hashCode() & 31)) / 20);
-                if (cleanup) job.alive = new IntOpenHashSet();
-                for (Entity e : all) {
-                    if (e == sp) continue;
-                    if (job.alive != null) job.alive.add(e.getId());
+                AABB searchArea = sp.getBoundingBox().inflate(viewDist + 1);
+                for (Entity e : level.getEntities(sp, searchArea, entity -> true)) {
                     if (e.distanceToSqr(sp) > maxD2) continue;
                     if (isExempt(sp, e, cfg)) {
                         job.exempt.add(e);
@@ -138,11 +131,10 @@ public final class EntityCuller {
                         apply(job.view, t.entity, res != HIDDEN);
                     }
                 }
-                if (job.alive != null) {
-                    IntOpenHashSet alive = job.alive;
-                    job.view.entityState.keySet().removeIf(id -> !alive.contains(id));
-                    job.view.entityLastSeen.keySet().removeIf(id -> !alive.contains(id));
-                    job.view.entityCheckKey.keySet().removeIf(id -> !alive.contains(id));
+                if (cleanup) {
+                    job.view.entityState.keySet().removeIf(id -> level.getEntity(id) == null);
+                    job.view.entityLastSeen.keySet().removeIf(id -> level.getEntity(id) == null);
+                    job.view.entityCheckKey.keySet().removeIf(id -> level.getEntity(id) == null);
                 }
             }
         }

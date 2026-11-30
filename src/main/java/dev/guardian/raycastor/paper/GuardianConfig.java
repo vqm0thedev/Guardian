@@ -203,6 +203,8 @@ public final class GuardianConfig {
     public int parallelThreads = 0;
     /** Max chunk re-sends per player per tick when a zone flips (surface <-> deep). */
     public int resendChunksPerTick = 8;
+    /** Max queued chunk re-sends shared by all players per tick, before lag throttling. */
+    public int maxResendChunksPerTick = 16;
 
     // ---------------- collision guard ----------------
     /** Every block your hitbox can touch in the next few ticks is sent real (no bumping into fake rock / falling through fake air). */
@@ -480,6 +482,7 @@ public final class GuardianConfig {
         workerThreads = clamp(workerThreads, 1, 16);
         parallelThreads = clamp(parallelThreads, 0, 64);
         resendChunksPerTick = clamp(resendChunksPerTick, 1, 128);
+        maxResendChunksPerTick = clamp(maxResendChunksPerTick, 1, 128);
         instantRevealRadius = clamp(instantRevealRadius, 4, 24);
         collisionLookaheadTicks = clamp(collisionLookaheadTicks, 0, 40);
         collisionMargin = Math.max(0.0, Math.min(3.0, collisionMargin));

@@ -55,6 +55,10 @@ public final class LoadGovernor {
         return GuardianConfig.get().entityCheckInterval * (intervalScale == 4 ? 3 : intervalScale);
     }
 
+    public static int chunkResendBudget() {
+        return Math.max(1, GuardianConfig.get().maxResendChunksPerTick / intervalScale);
+    }
+
     public static String describe() {
         return intervalScale == 1 ? "normal" : intervalScale == 2 ? "lagging (reduced)" : "heavy lag (minimal)";
     }

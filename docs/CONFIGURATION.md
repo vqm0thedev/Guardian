@@ -1,4 +1,4 @@
-# Guardian Raycastor for Paper
+# Guardian Raycastor Configuration and Build Guide
 
 ## Automatic updates
 
@@ -11,7 +11,7 @@ apply-mode: live
 restart-when-empty: false
 ```
 
-Guardian checks for a stable GitHub Release on startup and then every 30 seconds. It uses conditional requests and backs off when GitHub rate-limits it. Before staging an update, it verifies the asset's SHA-256, size, plugin identity, version, and live-core compatibility. An existing `enabled: false` setting remains off. Only use a repository you trust to run code on your server.
+Guardian checks GitHub's latest published stable release on startup and then every 30 seconds. It skips intermediate versions: an installation on `1.1.2` can update directly to `1.1.4` if that is the latest release. It uses conditional requests and backs off when GitHub rate-limits it. Before staging an update, it verifies the asset's SHA-256, size, plugin identity, version, and live-core compatibility. An existing `enabled: false` setting remains off. Only use a repository you trust to run code on your server.
 
 In `live` mode the bootstrap and updater stay enabled. Guardian checks in the background during startup and applies any verified core when Paper finishes loading, before it accepts players. If the first check is still running at that point, Guardian gives it up to three more seconds, then lets Paper start normally. Updates verified later still wait for players and active connections to clear and for Guardian's own work to drain.
 
@@ -21,14 +21,18 @@ Install the first live-capable bootstrap with a normal server restart. Startup a
 
 Public releases do not require credentials. For a private repository (or additional API quota), set `GUARDIAN_GITHUB_TOKEN` in the server process environment using a fine-grained token restricted to this repository with **Contents: Read-only**. Do not put the token in YAML, a release, or a commit.
 
+## Tick performance
+
+Changing visibility settings queues fresh visibility maps on the flood-cast workers. Full chunk refreshes are spread across ticks and players using `resendChunksPerTick` (per player) and `maxResendChunksPerTick` (server-wide). Smart Scheduling reduces the shared budget when MSPT rises. Existing chunks may take a little longer to finish refreshing after a settings change.
+
 ## Publishing an update
 
-Use a GitHub Release, not just a commit or tag. Build the Paper JAR with the same version as the release:
+Use a GitHub Release, not just a commit or tag. From the repository root, build the Paper JAR with the same version as the release:
 
 ```sh
-./gradlew build -PreleaseVersion=1.1.2
+./gradlew build -PreleaseVersion=1.1.5
 ```
 
-From this directory, the artifact is `build/libs/GuardianRaycastor-Paper-1.1.2.jar`. Attach it to a published, stable `v1.1.2` release marked latest. GitHub supplies the asset digest automatically. Use a higher version for each update. Guardian ignores previews and downgrades and does not install assets with missing digests.
+The artifact is `build/libs/GuardianRaycastor-Paper-1.1.5.jar`. Attach it to a published, stable `v1.1.5` release marked latest. GitHub supplies the asset digest automatically. Use a higher version for each update. Guardian ignores previews and downgrades and does not install assets with missing digests.
 
 For a core-only release, leave `Guardian-Core-API` unchanged. If a release changes the bootstrap, the plugin descriptor (other than its version), or the `GuardianModule` contract, advance the API in `build.gradle.kts` and `GuardianModules.java` together so older bootstraps reject the live swap. Publish the outer Paper JAR, not the embedded core JAR.

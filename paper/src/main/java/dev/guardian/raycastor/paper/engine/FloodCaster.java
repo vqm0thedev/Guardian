@@ -1,0 +1,427 @@
+package dev.guardian.raycastor.paper.engine;
+
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import net.minecraft.world.level.block.state.BlockState;
+
+import java.util.Arrays;
+
+/**
+ * The visibility algorithm.
+ *
+ * <p>Phase 1 (flood-cast): breadth-first flood from the seeds through every transparent cell
+ * (air, water, glass, leaves, slabs...) inside a cube of {@code radius}. Every cell reached is space the
+ * player could actually look into: the cave they are in, the tunnel ahead, the ravine below.
+ *
+ * <p>Seeds: the eye, the feet, the F5 / third-person camera positions (up to 4 blocks in front of and
+ * behind the eyes, clipped by walls like the vanilla camera), and with prediction the velocity look-ahead.
+ *
+ * <p>Phase 2 (wall shell): from every reached cell, walk {@code shell} layers into the surrounding solid
+ * blocks. With prediction, the cone you are digging into gets {@code predictShell} layers instead.
+ * Anything deeper is never sent.
+ *
+ * <p>Because the flood starts from the <b>server-side</b> eye position, a freecam / spectator camera that
+ * flies into rock still only gets what the real body can see.
+ */
+public final class FloodCaster {
+    private static final int[] DX = {1, -1, 0, 0, 0, 0};
+    private static final int[] DY = {0, 0, 1, -1, 0, 0};
+    private static final int[] DZ = {0, 0, 0, 0, 1, -1};
+    /** Vanilla third-person camera distance. */
+    private static final double CAMERA_DISTANCE = 4.0;
+
+    /**
+     * Flood options: dig prediction, velocity look-ahead, and underground separation (undergroundDepth >= 0: while the
+     * player is above ground, nothing deeper than that under the surface is revealed unless within sqrt(closeDist2)).
+     */
+    /**
+     * @param skyMinY open-sky skipping: air at or above the column's surface (and at or above this Y) is never hidden,
+     *                so the flood does not walk through it cell by cell. Integer.MAX_VALUE = off (nether, deep, end).
+     */
+    public record Predict(boolean mining, int shell, int range, double velX, double velY, double velZ, int velTicks,
+                          int undergroundDepth, double closeDist2, int ball, int ext, int extCap, int skyMinY) {
+        public static final int NO_SKY = Integer.MAX_VALUE;
+    }
+
+    /** Fast movers (elytra, riptide, minecarts on rails): the flood cube is shifted this many ticks ahead. */
+    private static final double FAST = 0.6;
+    private static final int LEAD_TICKS = 14;
+
+    /** Underground separation: is this cell too deep under the surface for an above-ground viewer? */
+    private static boolean tooDeep(BlockReader grid, Predict p, int x, int y, int z, double eyeX, double eyeY, double eyeZ) {
+        if (p == null || p.undergroundDepth < 0) return false;
+        int top = grid.surfaceTop(x, z);
+        if (top == BlockReader.UNKNOWN || y >= top - p.undergroundDepth) return false;
+        double dx = x + 0.5 - eyeX, dy = y + 0.5 - eyeY, dz = z + 0.5 - eyeZ;
+        return dx * dx + dy * dy + dz * dz > p.closeDist2;
+    }
+
+    /** Per-thread scratch buffers, reused between computations (a radius-64 cube is 2.1M cells). */
+    private static final class Buffers {
+        byte[] dist = new byte[0];
+        byte[] kind = new byte[0];
+        int[] queue = new int[0];
+        int[] shellQueue = new int[0];
+
+        void ensure(int total) {
+            if (dist.length < total) {
+                dist = new byte[total];
+                kind = new byte[total];
+                queue = new int[total];
+                shellQueue = new int[total];
+            } else {
+                Arrays.fill(dist, 0, total, (byte) 0);
+                Arrays.fill(kind, 0, total, (byte) 0);
+            }
+        }
+    }
+
+    private static final ThreadLocal<Buffers> BUFFERS = ThreadLocal.withInitial(Buffers::new);
+
+    private FloodCaster() {}
+
+    /** Full visibility from the player's eyes. */
+    public static RevealMap compute(BlockReader grid, double eyeX, double eyeY, double eyeZ,
+                                    double lookX, double lookY, double lookZ,
+                                    int radius, int nodeCap, int shell, Predict predict) {
+        IntArrayList seeds = new IntArrayList();
+        int ox = (int) Math.floor(eyeX), oy = (int) Math.floor(eyeY), oz = (int) Math.floor(eyeZ);
+        seeds.add(ox); seeds.add(oy); seeds.add(oz);
+        seeds.add(ox); seeds.add(oy - 1); seeds.add(oz);
+        IntArrayList walkSeeds = new IntArrayList();
+        double len = Math.sqrt(lookX * lookX + lookY * lookY + lookZ * lookZ);
+        if (len > 1.0e-6) {
+            // F5 front and back camera
+            walk(grid, walkSeeds, eyeX, eyeY, eyeZ, lookX / len, lookY / len, lookZ / len, CAMERA_DISTANCE + 0.2);
+            walk(grid, walkSeeds, eyeX, eyeY, eyeZ, -lookX / len, -lookY / len, -lookZ / len, CAMERA_DISTANCE + 0.2);
+        }
+        if (predict != null && predict.velTicks > 0) {
+            double vx = predict.velX, vy = predict.velY, vz = predict.velZ;
+            double vlen = Math.sqrt(vx * vx + vy * vy + vz * vz);
+            if (vlen > 0.05) {
+                walk(grid, walkSeeds, eyeX, eyeY, eyeZ, vx / vlen, vy / vlen, vz / vlen,
+                        Math.min(vlen * predict.velTicks, radius - 2));
+            }
+        }
+        int cx = ox, cy = oy, cz = oz;
+        if (predict != null && predict.velTicks > 0) {
+            double vx = predict.velX, vy = predict.velY, vz = predict.velZ;
+            double v = Math.sqrt(vx * vx + vy * vy + vz * vz);
+            if (v > FAST) {
+                // flying fast: most of the cube in front of you (what's behind stays loaded by the sticky reveal)
+                double lead = Math.min(v * LEAD_TICKS, radius * 0.5) / v;
+                cx = (int) Math.floor(eyeX + vx * lead);
+                cy = (int) Math.floor(eyeY + vy * lead);
+                cz = (int) Math.floor(eyeZ + vz * lead);
+            }
+        }
+        RevealMap map = run(grid, cx, cy, cz, radius, nodeCap, shell, seeds, walkSeeds, true,
+                eyeX, eyeY, eyeZ, len > 1.0e-6 ? lookX / len : 0, len > 1.0e-6 ? lookY / len : 0,
+                len > 1.0e-6 ? lookZ / len : 0, predict);
+        map.originX = eyeX;
+        map.originY = eyeY;
+        map.originZ = eyeZ;
+        map.lookX = lookX;
+        map.lookY = lookY;
+        map.lookZ = lookZ;
+        return map;
+    }
+
+    /**
+     * Instant local reveal: flood only from cells that just opened (mined / exploded) and touch visible space.
+     * Small radius, meant to run on the server thread in the same tick as the block change.
+     */
+    public static RevealMap computeLocal(BlockReader reader, IntArrayList openedCells, int cx, int cy, int cz,
+                                         int radius, int nodeCap, int shell,
+                                         double eyeX, double eyeY, double eyeZ, double lookX, double lookY, double lookZ,
+                                         Predict predict) {
+        return run(reader, cx, cy, cz, radius, nodeCap, shell, openedCells, new IntArrayList(), false,
+                eyeX, eyeY, eyeZ, lookX, lookY, lookZ, predict);
+    }
+
+    /** Walk from the eye along a direction through transparent cells, adding each as a seed, until a wall. */
+    private static void walk(BlockReader grid, IntArrayList out, double x, double y, double z,
+                             double dx, double dy, double dz, double maxDist) {
+        int lastX = Integer.MIN_VALUE, lastY = 0, lastZ = 0;
+        for (double d = 0.25; d <= maxDist; d += 0.25) {
+            int bx = (int) Math.floor(x + dx * d), by = (int) Math.floor(y + dy * d), bz = (int) Math.floor(z + dz * d);
+            if (bx == lastX && by == lastY && bz == lastZ) continue;
+            lastX = bx;
+            lastY = by;
+            lastZ = bz;
+            BlockState st = grid.get(bx, by, bz);
+            if (st == null || !BlockRules.isPassable(st)) break; // the camera clips against this wall
+            out.add(bx);
+            out.add(by);
+            out.add(bz);
+        }
+    }
+
+    private static RevealMap run(BlockReader grid, int ox, int oy, int oz, int radius, int nodeCap, int shell,
+                                 IntArrayList forcedSeeds, IntArrayList passableSeeds, boolean forceSolidSeeds,
+                                 double eyeX, double eyeY, double eyeZ, double lookX, double lookY, double lookZ,
+                                 Predict predict) {
+        final int s = radius * 2 + 1;
+        final int s2 = s * s;
+        final int total = s2 * s;
+        final int bx = ox - radius, by = oy - radius, bz = oz - radius;
+
+        // only Guardian's own threads keep cached buffers: a ThreadLocal on a Netty or server thread would keep the
+        // plugin's classes alive after a PlugManX unload (class-loader leak)
+        Buffers buf = Thread.currentThread().getName().startsWith("Guardian-") ? BUFFERS.get() : new Buffers();
+        buf.ensure(total);
+        final byte[] dist = buf.dist;
+        final byte[] kind = buf.kind;
+        final int[] queue = buf.queue;
+        final int[] shellQueue = buf.shellQueue;
+        int head = 0, tail = 0, shTail = 0;
+
+        // forced seeds: eye & feet (even inside a block: spectators), or the freshly opened cells
+        for (int i = 0; i + 2 < forcedSeeds.size(); i += 3) {
+            int lx = forcedSeeds.getInt(i) - bx, ly = forcedSeeds.getInt(i + 1) - by, lz = forcedSeeds.getInt(i + 2) - bz;
+            if (lx < 0 || ly < 0 || lz < 0 || lx >= s || ly >= s || lz >= s) continue;
+            int idx = lx + s * (lz + s * ly);
+            if (!forceSolidSeeds && classify(grid, kind, idx, bx + lx, by + ly, bz + lz) != 1) continue;
+            if (dist[idx] == 0) {
+                dist[idx] = 1;
+                queue[tail++] = idx;
+            }
+        }
+        for (int i = 0; i + 2 < passableSeeds.size(); i += 3) {
+            int lx = passableSeeds.getInt(i) - bx, ly = passableSeeds.getInt(i + 1) - by, lz = passableSeeds.getInt(i + 2) - bz;
+            if (lx < 0 || ly < 0 || lz < 0 || lx >= s || ly >= s || lz >= s) continue;
+            int idx = lx + s * (lz + s * ly);
+            if (dist[idx] == 0) {
+                dist[idx] = 1;
+                queue[tail++] = idx;
+            }
+        }
+
+        int visited = tail;
+        // open sky: walked by its skin only (the air touching terrain), the rest is never hidden anyway
+        final int skyMinY = predict == null ? Predict.NO_SKY : predict.skyMinY;
+        final int[] colTop = skyMinY == Predict.NO_SKY ? null : new int[s * s];
+        if (colTop != null) java.util.Arrays.fill(colTop, Integer.MIN_VALUE);
+        boolean skyOpened = false;
+        // open cave reaching the edge of the cube: remember where, the extended flood continues from there
+        boolean extending = forceSolidSeeds && predict != null && predict.ext > radius;
+        it.unimi.dsi.fastutil.longs.LongArrayList overflow = extending ? new it.unimi.dsi.fastutil.longs.LongArrayList() : null;
+        while (head < tail) {
+            int idx = queue[head++];
+            int lx = idx % s, lz = (idx / s) % s, ly = idx / s2;
+            for (int d = 0; d < 6; d++) {
+                int nx = lx + DX[d], ny = ly + DY[d], nz = lz + DZ[d];
+                if (nx < 0 || ny < 0 || nz < 0 || nx >= s || ny >= s || nz >= s) {
+                    if (overflow != null && overflow.size() < 200_000) {
+                        overflow.add(net.minecraft.core.BlockPos.asLong(bx + nx, by + ny, bz + nz));
+                    }
+                    continue;
+                }
+                int n = nx + s * (nz + s * ny);
+                if (dist[n] != 0) continue;
+                byte k = classify(grid, kind, n, bx + nx, by + ny, bz + nz);
+                if (tooDeep(grid, predict, bx + nx, by + ny, bz + nz, eyeX, eyeY, eyeZ)) continue;
+                if (k == 1 && colTop != null && isSky(grid, colTop, s, bx, bz, nx, nz, by + ny, skyMinY)) {
+                    if (!skyOpened) {
+                        skyOpened = true;
+                        tail = openSky(grid, colTop, s, bx, by, bz, skyMinY, dist, queue, tail);
+                        visited = tail;
+                    }
+                    if (dist[n] == 0) dist[n] = 1; // plain sky: visited, never expanded, not stored
+                    continue;
+                }
+                if (k == 1) {
+                    if (visited >= nodeCap) {
+                        // node cap reached inside a giant cave: the extended flood carries on from here
+                        if (overflow != null && overflow.size() < 200_000) {
+                            overflow.add(net.minecraft.core.BlockPos.asLong(bx + nx, by + ny, bz + nz));
+                        }
+                        continue;
+                    }
+                    visited++;
+                    dist[n] = 1;
+                    queue[tail++] = n;
+                } else {
+                    dist[n] = 2; // first wall layer
+                    shellQueue[shTail++] = n;
+                }
+            }
+        }
+
+        // phase 2: dig into the walls (solid only); deeper where the player is digging
+        boolean predicting = predict != null && predict.mining && predict.shell > shell;
+        // (velocity seeds are skipped when velTicks == 0)
+        int maxShell = predicting ? predict.shell : shell;
+        double range2 = predicting ? (double) predict.range * predict.range : 0;
+        int shHead = 0;
+        while (shHead < shTail) {
+            int idx = shellQueue[shHead++];
+            int depth = dist[idx] - 1;
+            if (depth >= maxShell) continue;
+            int lx = idx % s, lz = (idx / s) % s, ly = idx / s2;
+            if (depth >= shell) {
+                // only inside the dig cone
+                double cx = bx + lx + 0.5 - eyeX, cy = by + ly + 0.5 - eyeY, cz = bz + lz + 0.5 - eyeZ;
+                double d2 = cx * cx + cy * cy + cz * cz;
+                if (d2 > range2) continue;
+                double dot = (cx * lookX + cy * lookY + cz * lookZ) / Math.sqrt(Math.max(d2, 1.0e-6));
+                if (dot < 0.8) continue;
+            }
+            for (int d = 0; d < 6; d++) {
+                int nx = lx + DX[d], ny = ly + DY[d], nz = lz + DZ[d];
+                if (nx < 0 || ny < 0 || nz < 0 || nx >= s || ny >= s || nz >= s) continue;
+                int n = nx + s * (nz + s * ny);
+                if (dist[n] != 0) continue;
+                byte k = classify(grid, kind, n, bx + nx, by + ny, bz + nz);
+                if (k != 2) continue; // a separate hidden air pocket: do not leak it through the wall
+                if (tooDeep(grid, predict, bx + nx, by + ny, bz + nz, eyeX, eyeY, eyeZ)) continue;
+                dist[n] = (byte) (depth + 2);
+                shellQueue[shTail++] = n;
+            }
+        }
+
+        // a ball around the player is always loaded (mining next to you never shows filler)
+        if (forceSolidSeeds && predict != null && predict.ball > 0) {
+            int b = Math.min(predict.ball, radius), b2 = b * b;
+            int ex = (int) Math.floor(eyeX) - bx, ey = (int) Math.floor(eyeY) - by, ez = (int) Math.floor(eyeZ) - bz;
+            for (int dy = -b; dy <= b; dy++) {
+                for (int dz = -b; dz <= b; dz++) {
+                    for (int dx = -b; dx <= b; dx++) {
+                        if (dx * dx + dy * dy + dz * dz > b2) continue;
+                        int lx = ex + dx, ly = ey + dy, lz = ez + dz;
+                        if (lx < 0 || ly < 0 || lz < 0 || lx >= s || ly >= s || lz >= s) continue;
+                        int n = lx + s * (lz + s * ly);
+                        if (dist[n] != 0) continue;
+                        dist[n] = 3; // depth 2: real blocks, containers stay disguised
+                        shellQueue[shTail++] = n;
+                    }
+                }
+            }
+        }
+
+        RevealMap map = new RevealMap();
+        emit(map, grid, queue, tail, dist, s, s2, bx, by, bz);
+        emit(map, grid, shellQueue, shTail, dist, s, s2, bx, by, bz);
+        if (overflow != null && !overflow.isEmpty()) {
+            extend(grid, map, overflow, ox, oy, oz, radius, predict, eyeX, eyeY, eyeZ);
+        }
+        return map;
+    }
+
+    /**
+     * Extended flood: a big cave keeps going past the cube. Follow the same connected air (sparse hash-set BFS)
+     * up to predict.ext blocks and load its air + the wall faces you can see, so a large cave never ends in a
+     * flat stone wall. Only the visible face (1 layer) is loaded out there.
+     */
+    private static void extend(BlockReader grid, RevealMap map, it.unimi.dsi.fastutil.longs.LongArrayList seeds,
+                               int ox, int oy, int oz, int radius, Predict p, double eyeX, double eyeY, double eyeZ) {
+        long ext2 = (long) p.ext * p.ext;
+        it.unimi.dsi.fastutil.longs.LongOpenHashSet seen = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue q = new it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue();
+        int bottom = grid.bottomY(), top = grid.topY();
+        for (int i = 0; i < seeds.size(); i++) {
+            long k = seeds.getLong(i);
+            if (!seen.add(k)) continue;
+            int x = net.minecraft.core.BlockPos.getX(k), y = net.minecraft.core.BlockPos.getY(k), z = net.minecraft.core.BlockPos.getZ(k);
+            if (y < bottom || y > top) continue;
+            BlockState st = grid.get(x, y, z);
+            if (st == null || tooDeep(grid, p, x, y, z, eyeX, eyeY, eyeZ)) continue;
+            if (BlockRules.isPassable(st)) q.enqueue(k);
+            else map.put(x, y, z, 1);
+        }
+        int visited = 0;
+        while (!q.isEmpty() && visited < p.extCap) {
+            long k = q.dequeueLong();
+            int x = net.minecraft.core.BlockPos.getX(k), y = net.minecraft.core.BlockPos.getY(k), z = net.minecraft.core.BlockPos.getZ(k);
+            map.put(x, y, z, 0);
+            visited++;
+            for (int d = 0; d < 6; d++) {
+                int nx = x + DX[d], ny = y + DY[d], nz = z + DZ[d];
+                if (ny < bottom || ny > top) continue;
+                if (map.depth(nx, ny, nz) >= 0) continue; // already loaded by the main flood
+                long ddx = nx - ox, ddy = ny - oy, ddz = nz - oz;
+                if (ddx * ddx + ddy * ddy + ddz * ddz > ext2) continue;
+                long nk = net.minecraft.core.BlockPos.asLong(nx, ny, nz);
+                if (!seen.add(nk)) continue;
+                BlockState st = grid.get(nx, ny, nz);
+                if (st == null || tooDeep(grid, p, nx, ny, nz, eyeX, eyeY, eyeZ)) continue;
+                if (BlockRules.isPassable(st)) {
+                    if (ny >= p.skyMinY) {
+                        int t = grid.columnTop(nx, nz);
+                        if (t != BlockReader.UNKNOWN && ny >= t) continue; // open sky: never hidden, don't burn the cap on it
+                    }
+                    q.enqueue(nk);
+                }
+                else map.put(nx, ny, nz, 1); // visible wall face
+            }
+        }
+    }
+
+    private static boolean isSky(BlockReader grid, int[] colTop, int s, int bx, int bz, int lx, int lz, int wy, int skyMinY) {
+        if (wy < skyMinY) return false;
+        return wy >= top(grid, colTop, s, bx, bz, lx, lz);
+    }
+
+    private static int top(BlockReader grid, int[] colTop, int s, int bx, int bz, int lx, int lz) {
+        int i = lx + s * lz;
+        int t = colTop[i];
+        if (t == Integer.MIN_VALUE) {
+            t = grid.columnTop(bx + lx, bz + lz);
+            if (t == BlockReader.UNKNOWN) t = Integer.MAX_VALUE; // unloaded: never treat as sky
+            colTop[i] = t;
+        }
+        return t;
+    }
+
+    /**
+     * The first time the flood reaches open sky: queue only the sky cells that touch something that isn't sky (the
+     * air right above each column, and beside cliffs / trees / builds that rise above their neighbours). Anything
+     * reachable through the sky is next to one of these, so the result is the same as walking the whole sky, at a
+     * fraction of the cells.
+     */
+    private static int openSky(BlockReader grid, int[] colTop, int s, int bx, int by, int bz, int skyMinY,
+                               byte[] dist, int[] queue, int tail) {
+        for (int lz = 0; lz < s; lz++) {
+            for (int lx = 0; lx < s; lx++) {
+                int t = top(grid, colTop, s, bx, bz, lx, lz);
+                if (t == Integer.MAX_VALUE) continue;
+                int low = Math.max(t, skyMinY);
+                int high = low;
+                if (lx > 0) high = Math.max(high, top(grid, colTop, s, bx, bz, lx - 1, lz) - 1);
+                if (lx < s - 1) high = Math.max(high, top(grid, colTop, s, bx, bz, lx + 1, lz) - 1);
+                if (lz > 0) high = Math.max(high, top(grid, colTop, s, bx, bz, lx, lz - 1) - 1);
+                if (lz < s - 1) high = Math.max(high, top(grid, colTop, s, bx, bz, lx, lz + 1) - 1);
+                if (high == Integer.MAX_VALUE - 1) high = low; // unloaded neighbour
+                int y0 = Math.max(low - by, 0), y1 = Math.min(high - by, s - 1);
+                for (int ly = y0; ly <= y1; ly++) {
+                    int idx = lx + s * (lz + s * ly);
+                    if (dist[idx] != 0) continue;
+                    dist[idx] = 1;
+                    queue[tail++] = idx;
+                }
+            }
+        }
+        return tail;
+    }
+
+    private static void emit(RevealMap map, BlockReader grid, int[] list, int count, byte[] dist,
+                             int s, int s2, int bx, int by, int bz) {
+        int bottom = grid.bottomY(), top = grid.topY();
+        for (int i = 0; i < count; i++) {
+            int idx = list[i];
+            int lx = idx % s, lz = (idx / s) % s, ly = idx / s2;
+            int wy = by + ly;
+            if (wy < bottom || wy > top) continue;
+            map.put(bx + lx, wy, bz + lz, dist[idx] - 1);
+        }
+    }
+
+    private static byte classify(BlockReader grid, byte[] kind, int idx, int x, int y, int z) {
+        byte k = kind[idx];
+        if (k == 0) {
+            BlockState st = grid.get(x, y, z);
+            k = (st != null && BlockRules.isPassable(st)) ? (byte) 1 : (byte) 2;
+            kind[idx] = k;
+        }
+        return k;
+    }
+}

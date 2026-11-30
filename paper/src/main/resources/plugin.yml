@@ -1,0 +1,20 @@
+name: GuardianRaycastor
+version: ${version}
+main: dev.guardian.raycastor.paper.GuardianPlugin
+api-version: "1.21.11"
+description: Raycast/flood-cast anti-xray, anti-ESP and anti-freecam.
+softdepend: [PlugManX, ViaVersion, Chunky]
+commands:
+  guardian:
+    description: Guardian Raycastor status, reload and GUI.
+    usage: /guardian <status|reload|gui|resync [player]|backup|bypass|pregen <radius>|selftest|spectate <player>|unspectate>
+permissions:
+  guardian.admin:
+    description: Use /guardian and the toggle GUI.
+    default: op
+  guardian.alerts:
+    description: 'Receive "Guardian: Detected Freecam" alerts.'
+    default: op
+  guardian.bypass:
+    description: Not obfuscated (only when bypassPermissionLevel >= 0 in the config).
+    default: false

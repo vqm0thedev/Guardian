@@ -1,0 +1,4 @@
+enabled: true
+repository: 'BlacknetSystem/Guardian'
+apply-mode: live
+restart-when-empty: false

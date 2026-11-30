@@ -17,13 +17,17 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Objects;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.jar.JarFile;
 
 final class GuardianUpdater implements AutoCloseable {
     private static final long POLL_SECONDS = 30;
+    private static final long STARTUP_WAIT_SECONDS = 3;
     private static final String DEFAULT_REPOSITORY = "BlacknetSystem/Guardian";
     private static final int MAX_DESCRIPTOR_BYTES = 64 * 1024;
 
@@ -37,6 +41,7 @@ final class GuardianUpdater implements AutoCloseable {
     private final String mainClass;
     private final String apiVersion;
     private final ScheduledExecutorService worker;
+    private final Future<?> firstCheck;
     private final BukkitTask applyTask;
     private final boolean live;
     private final boolean restartWhenEmpty;
@@ -63,14 +68,15 @@ final class GuardianUpdater implements AutoCloseable {
         mainClass = plugin.getPluginMeta().getMainClass();
         apiVersion = plugin.getPluginMeta().getAPIVersion();
         applyTask = live || restartWhenEmpty
-                ? plugin.getServer().getScheduler().runTaskTimer(plugin, this::applyIfReady, 20L, 20L) : null;
+                ? plugin.getServer().getScheduler().runTaskTimer(plugin, () -> applyIfReady(false), 20L, 20L) : null;
         worker = Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "GuardianRaycastor-Updater");
             thread.setDaemon(true);
             return thread;
         });
         logger.info("Checking {} for Guardian releases every {} seconds", repository, POLL_SECONDS);
-        worker.scheduleWithFixedDelay(this::check, 0, POLL_SECONDS, TimeUnit.SECONDS);
+        firstCheck = worker.submit(this::check);
+        worker.scheduleWithFixedDelay(this::check, POLL_SECONDS, POLL_SECONDS, TimeUnit.SECONDS);
     }
 
     static GuardianUpdater start(GuardianPlugin plugin, Path runningJar) {
@@ -161,11 +167,26 @@ final class GuardianUpdater implements AutoCloseable {
             }
             discardLive(pendingLive);
             pendingLive = new LiveUpdate(asset, prepared);
-            logger.info("Guardian core {} verified; waiting for an idle server", asset.versionText());
+            logger.info("Guardian core {} verified and queued for activation", asset.versionText());
         }
     }
 
-    private void applyIfReady() {
+    void applyAtStartup() {
+        if (!live || closed) return;
+        try {
+            firstCheck.get(STARTUP_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            return;
+        } catch (TimeoutException exception) {
+            logger.info("Guardian release check is still running; continuing Paper startup");
+        } catch (ExecutionException exception) {
+            logger.warn("Guardian startup release check failed", exception.getCause());
+        }
+        applyIfReady(true);
+    }
+
+    private void applyIfReady(boolean startup) {
         if (!live) {
             restartIfEmpty();
             return;
@@ -175,7 +196,8 @@ final class GuardianUpdater implements AutoCloseable {
             if (closed || update == null) return;
             try {
                 if (!plugin.tryApplyCore(update.path(), update.asset().versionText())) return;
-                logger.info("Installed Guardian core {} without restarting Paper", update.asset().versionText());
+                logger.info("Installed Guardian core {} {}", update.asset().versionText(),
+                        startup ? "before Paper opened to players" : "without restarting Paper");
             } catch (IOException | ReflectiveOperationException | RuntimeException | Error exception) {
                 rejected = update.asset();
                 plugin.resumeCoreWork();

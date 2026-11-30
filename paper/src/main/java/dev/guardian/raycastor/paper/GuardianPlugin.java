@@ -5,6 +5,9 @@ import io.papermc.paper.network.ChannelInitializeListenerHolder;
 import net.kyori.adventure.key.Key;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,7 +19,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 
-public final class GuardianPlugin extends JavaPlugin {
+public final class GuardianPlugin extends JavaPlugin implements Listener {
     private static final Key CHANNEL_KEY = Key.key("guardian", "raycastor");
     public static Logger LOGGER = LoggerFactory.getLogger("GuardianRaycastor");
     private static volatile GuardianPlugin instance;
@@ -42,6 +45,12 @@ public final class GuardianPlugin extends JavaPlugin {
         }
         ChannelInitializeListenerHolder.addListener(CHANNEL_KEY, this::onChannelInitialize);
         reloadUpdater();
+        getServer().getPluginManager().registerEvents(this, this);
+    }
+
+    @EventHandler
+    public void onServerLoad(ServerLoadEvent event) {
+        if (event.getType() == ServerLoadEvent.LoadType.STARTUP && updater != null) updater.applyAtStartup();
     }
 
     @Override

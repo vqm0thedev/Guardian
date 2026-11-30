@@ -9,10 +9,13 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
@@ -167,6 +170,8 @@ public final class SelfTest {
         }
 
         report.add("=== Guardian self-test " + stamp + " ===");
+        verifyOcclusion();
+        report.add("PASS: sealed 3×5 walls, F5 clipping, doorways, confirmed cover, and collision shapes");
         for (Spot s : spots) report.addAll(runSpot(s, dir, stamp, cfg));
 
         // anti-ESP between two virtual players: one on the surface, one in the cave
@@ -386,15 +391,67 @@ public final class SelfTest {
         return false;
     }
 
-    /** Virtual player A's eyes -> virtual player B's hitbox (same 10 points the culler uses). */
     private static boolean canSee(BlockReader r, Vec3 eyeA, Vec3 eyeB) {
-        double fx = eyeB.x, fy = eyeB.y - 1.62, fz = eyeB.z;
-        double[][] pts = {{0, 0.9, 0}, {0, 1.75, 0}, {-0.3, 0, -0.3}, {0.3, 0, -0.3}, {-0.3, 0, 0.3}, {0.3, 0, 0.3},
-                {-0.3, 1.8, -0.3}, {0.3, 1.8, -0.3}, {-0.3, 1.8, 0.3}, {0.3, 1.8, 0.3}};
-        for (double[] p : pts) {
-            if (Raycast.isClear(r, eyeA, new Vec3(fx + p[0], fy + p[1], fz + p[2]))) return true;
+        double feet = eyeB.y - 1.62;
+        return Raycast.hasVisibleSample(r, eyeA, new AABB(eyeB.x - 0.3, feet, eyeB.z - 0.3,
+                eyeB.x + 0.3, feet + 1.8, eyeB.z + 0.3));
+    }
+
+    static void verifyOcclusion() {
+        Vec3 eye = new Vec3(0.5, 65.62, -0.5);
+        Vec3 forward = new Vec3(0, 0, 1);
+        for (int thickness = 3; thickness <= 5; thickness++) {
+            for (BlockState material : List.of(Blocks.STONE.defaultBlockState(), Blocks.OAK_LOG.defaultBlockState())) {
+                BlockReader closed = testWall(thickness, false, material);
+                AABB player = testPlayer(thickness);
+                Vec3 front = EntityCuller.f5Camera(closed, eye, forward);
+                Vec3 rear = EntityCuller.f5Camera(closed, eye, forward.scale(-1));
+                require(front.z < 0, "F5 camera crossed a sealed wall");
+                require(!EntityCuller.visibleFromAnyEye(closed, new Vec3[]{eye, front, rear}, player), "player visible through a sealed wall");
+                require(Raycast.hasConfirmedCover(closed, eye, player, Long.MIN_VALUE), "solid cover not confirmed");
+                BlockReader open = testWall(thickness, true, material);
+                require(Raycast.hasVisibleSample(open, eye, player), "player hidden behind an open doorway");
+                require(!Raycast.hasConfirmedCover(open, eye, player, Long.MIN_VALUE), "doorway counted as solid cover");
+            }
         }
-        return false;
+        BlockReader thin = testWall(1, false, Blocks.STONE.defaultBlockState());
+        require(!Raycast.hasVisibleSample(thin, eye, testPlayer(1)), "close player bypassed a solid wall");
+        require(!Raycast.hasConfirmedCover(thin, eye, testPlayer(1), Long.MIN_VALUE), "one layer worked as confirmed cover");
+        BlockReader unknown = testWall(3, false, null);
+        require(!Raycast.hasConfirmedCover(unknown, eye, testPlayer(3), Long.MIN_VALUE), "unloaded blocks counted as freecam evidence");
+        BlockReader glass = testWall(3, false, Blocks.GLASS.defaultBlockState());
+        require(Raycast.hasVisibleSample(glass, eye, testPlayer(3)), "glass blocked player visibility");
+        require(EntityCuller.viewKey(new Vec3[]{eye, eye.add(4, 0, 0)}, 0, 0)
+                != EntityCuller.viewKey(new Vec3[]{eye, eye.add(0, 0, 4)}, 0, 0), "camera turn reused a stale visibility key");
+        require(GuardianManager.collisionDiffers(Blocks.OAK_STAIRS.defaultBlockState(), Blocks.STONE.defaultBlockState(),
+                EmptyBlockGetter.INSTANCE, BlockPos.ZERO, CollisionContext.empty()), "fake full block matched stair collision");
+        require(!GuardianManager.collisionDiffers(Blocks.DEEPSLATE.defaultBlockState(), Blocks.STONE.defaultBlockState(),
+                EmptyBlockGetter.INSTANCE, BlockPos.ZERO, CollisionContext.empty()), "equivalent full cubes had different collision");
+    }
+
+    private static AABB testPlayer(int wallThickness) {
+        return new AABB(0.2, 64, wallThickness + 0.2, 0.8, 65.8, wallThickness + 0.8);
+    }
+
+    private static BlockReader testWall(int thickness, boolean doorway, BlockState material) {
+        return new BlockReader() {
+            @Override public LevelChunk chunkAt(int x, int z) { return null; }
+            @Override public int bottomY() { return -64; }
+            @Override public int topY() { return 319; }
+            @Override public int skyLight(int x, int y, int z) { return 0; }
+            @Override public boolean sectionMayOcclude(int x, int y, int z) { return true; }
+
+            @Override
+            public BlockState get(int x, int y, int z) {
+                if (x >= -2 && x <= 2 && y >= 64 && y < 67 && z >= 0 && z < thickness
+                        && !(doorway && x == 0 && y < 66)) return material;
+                return Blocks.AIR.defaultBlockState();
+            }
+        };
+    }
+
+    private static void require(boolean condition, String reason) {
+        if (!condition) throw new IllegalStateException("Raycast regression: " + reason);
     }
 
     /** Same rays with and without section skipping: speed and identical answers. */

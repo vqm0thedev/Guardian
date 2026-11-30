@@ -63,7 +63,7 @@ public final class GuardianConfig {
     public boolean hideExplosions = true;
     /** Anti-ESP: entities behind strong blocks are not sent. */
     public boolean entityCulling = true;
-    /** Deny block/entity interactions that have no line-of-sight from the real eye position. */
+    /** Deny block/entity interactions confirmed to cross solid cover from the real eye position. */
     public boolean antiFreecamInteract = true;
     /** Spectators get the exact same treatment as survival players (spectator == freecam). */
     public boolean obfuscateSpectators = true;
@@ -75,12 +75,6 @@ public final class GuardianConfig {
     public boolean explosivePrediction = true;
     /** Alert staff when a player's interactions look like freecam. */
     public boolean freecamDetection = true;
-    /** Freecam without interacting: hotbar scrolls / air swings / hand swaps while the body stays frozen. */
-    public boolean passiveFreecamDetection = true;
-    /** Body must be perfectly still (no move, no turn) this long before activity counts as suspicious. */
-    public int passiveFrozenSeconds = 8;
-    /** Suspicious actions (within 90s, body frozen the whole time) before the first alert. */
-    public int passiveActions = 6;
     /** Send a fake hashed seed (breaks SeedCrackerX / biome-based seed cracking). */
     public boolean seedProtection = true;
     /** Self-healing: re-send a player's world after errors or stuck work. */
@@ -301,13 +295,13 @@ public final class GuardianConfig {
     // ---------------- anti-ESP ----------------
     /** Cull every entity type (mobs, items, armor stands...), not only players. */
     public boolean cullAllEntities = true;
-    /** Entities closer than this are always visible (prevents pop-in in melee range). */
+    /** Non-player entities closer than this are always visible (prevents pop-in in melee range). */
     public double entityAlwaysVisibleDistance = 3.0;
     /** Ticks between entity visibility re-checks. */
     public int entityCheckInterval = 2;
-    /** Ticks to keep an entity visible after it was last seen (smooths corner peeking). */
+    /** Ticks to keep a non-player entity visible after it was last seen. */
     public int entityLingerTicks = 6;
-    /** Extrapolate both viewer and target by this many ticks of velocity. */
+    /** Extrapolate non-player targets by this many ticks of velocity. */
     public int entityPredictTicks = 3;
 
     // ------------------------------------------------------------------
@@ -491,8 +485,6 @@ public final class GuardianConfig {
         collisionMargin = Math.max(0.0, Math.min(3.0, collisionMargin));
         stuckTicks = clamp(stuckTicks, 2, 40);
         rehideDistance = Math.max(-1, rehideDistance);
-        passiveFrozenSeconds = clamp(passiveFrozenSeconds, 3, 120);
-        passiveActions = clamp(passiveActions, 3, 50);
         predictShellDepth = clamp(predictShellDepth, shellDepth, 12);
         predictRange = clamp(predictRange, 2, 24);
         predictVelocityTicks = clamp(predictVelocityTicks, 0, 40);

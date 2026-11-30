@@ -81,7 +81,7 @@ public final class BlockRules {
             boolean see = seeThrough.matches(s);
             boolean wall = solid.matches(s);
             pass[i] = !wall && (see || (!(cfg.lavaBlocksFlood && s.getFluidState().is(FluidTags.LAVA)) && !s.isSolidRender()));
-            occ[i] = wall || (!see && s.isSolidRender() && !s.is(BlockTags.LOGS));
+            occ[i] = wall || (!see && s.isSolidRender());
             boolean h = false;
             if (cfg.hideOres) h = ores.matches(s) || (cfg.hideAllBlockEntities && s.hasBlockEntity());
             if (!h && cfg.hideAmethyst) h = amethyst.matches(s);

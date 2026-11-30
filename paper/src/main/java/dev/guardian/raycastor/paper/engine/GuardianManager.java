@@ -20,12 +20,16 @@ import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.BooleanOp;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.World;
@@ -343,7 +347,7 @@ public final class GuardianManager {
             }
             if (!v.pendingOpen.isEmpty()) instantReveal(v, level, cfg);
             if (cfg.collisionGuard && player.getGameMode() != GameMode.SPECTATOR) collisionGuard(v, level, cfg, player);
-            if (!v.updateQueue.isEmpty()) drainUpdates(v, cfg.maxSectionUpdatesPerTick);
+            if (!v.updateQueue.isEmpty()) drainUpdates(v, level, cfg.maxSectionUpdatesPerTick);
             if (dueForPistonSync(v) && pistonBudget > 0) {
                 pistonBudget--;
                 syncRecompute(v, level, cfg);
@@ -555,7 +559,7 @@ public final class GuardianManager {
             v.reveal = target;
             if (old != null) applyDiff(v, level, old, target, diffCandidates(v, old, target, null, null), false);
         }
-        if (!v.updateQueue.isEmpty()) drainUpdates(v, cfg.maxSectionUpdatesPerTick * 2);
+        if (!v.updateQueue.isEmpty()) drainUpdates(v, level, cfg.maxSectionUpdatesPerTick * 2);
     }
 
     /** Send these exact cells again as this player's client should see them now (honeypot spawn / removal). */
@@ -607,6 +611,7 @@ public final class GuardianManager {
         int steps = speed < 1.0e-3 || ticks == 0 ? 0 : (int) Math.min(80, Math.ceil(speed * ticks / 0.5));
         double margin = cfg.collisionMargin;
         BlockReader live = BlockReader.live(level);
+        CollisionContext context = CollisionContext.of(sp);
         LongOpenHashSet seen = new LongOpenHashSet();
         RevealMap patch = null;
         Long2ObjectOpenHashMap<ShortArrayList> cand = null;
@@ -629,8 +634,8 @@ public final class GuardianManager {
                         BlockState fake = Visibility.viewState(v, current, live, x, y, z, real);
                         if (fake == real) continue;
                         boolean realSolid = real.blocksMotion();
-                        if (realSolid == fake.blocksMotion()) continue; // same collision: keep the disguise
                         if (realSolid && BlockRules.isHideable(real)) continue; // never uncover an ore for this
+                        if (!collisionDiffers(real, fake, level, new BlockPos(x, y, z), context)) continue;
                         if (patch == null) {
                             patch = new RevealMap();
                             cand = new Long2ObjectOpenHashMap<>();
@@ -652,6 +657,12 @@ public final class GuardianManager {
         }
 
         if (cfg.stuckRecovery && root == sp) stuckRecovery(v, level, cfg, player, box, live);
+    }
+
+    static boolean collisionDiffers(BlockState real, BlockState displayed, BlockGetter level, BlockPos pos, CollisionContext context) {
+        var realShape = real.getCollisionShape(level, pos, context);
+        var displayedShape = displayed.getCollisionShape(level, pos, context);
+        return realShape != displayedShape && Shapes.joinIsNotEmpty(realShape, displayedShape, BooleanOp.NOT_SAME);
     }
 
     /** Does this box overlap a block that really blocks movement. */
@@ -927,9 +938,9 @@ public final class GuardianManager {
     private static final long LIGHT_KEY_SALT = 0x5A5A5A5A5A5A5A5AL;
 
     /** Send now (urgent) or queue (throttled); a section never has two batches out of order. */
-    private static void emit(PlayerView v, long key, List<Packet<?>> packets, boolean urgent) {
+    private static void emit(PlayerView v, ServerLevel level, long key, List<Packet<?>> packets, boolean urgent) {
         List<Packet<?>> queued = v.updateQueue.remove(key);
-        if (queued != null) for (Packet<?> p : queued) PacketInterceptor.sendTrusted(v, p);
+        if (queued != null) sendQueued(v, level, queued);
         if (urgent) {
             for (Packet<?> p : packets) PacketInterceptor.sendTrusted(v, p);
         } else {
@@ -938,7 +949,7 @@ public final class GuardianManager {
     }
 
     /** Server tick: send at most maxSectionUpdatesPerTick queued sections (the client rebuilds them smoothly). */
-    private static void drainUpdates(PlayerView v, int budget) {
+    private static void drainUpdates(PlayerView v, ServerLevel level, int budget) {
         var it = v.updateQueue.entrySet().iterator();
         while (it.hasNext() && budget-- > 0) {
             var e = it.next();
@@ -946,8 +957,36 @@ public final class GuardianManager {
             long key = e.getKey();
             boolean chunkSent = isLightKey(v, key) || v.sentChunks.contains(ChunkPos.asLong(SectionPos.x(key), SectionPos.z(key)));
             if (!chunkSent) continue; // chunk unloaded meanwhile: the next full send is up to date anyway
-            for (Packet<?> p : e.getValue()) PacketInterceptor.sendTrusted(v, p);
+            sendQueued(v, level, e.getValue());
         }
+    }
+
+    private static void sendQueued(PlayerView v, ServerLevel level, List<Packet<?>> packets) {
+        if (packets.getFirst() instanceof ClientboundSectionBlocksUpdatePacket blockUpdates) {
+            packets = refreshQueuedBlocks(v, level, blockUpdates);
+        }
+        for (Packet<?> packet : packets) PacketInterceptor.sendTrusted(v, packet);
+    }
+
+    static List<Packet<?>> refreshQueuedBlocks(PlayerView v, ServerLevel level, ClientboundSectionBlocksUpdatePacket queued) {
+        BlockReader live = BlockReader.live(level);
+        RevealMap map = v.reveal;
+        var changes = new Short2ObjectOpenHashMap<BlockState>();
+        List<Packet<?>> updates = new ArrayList<>();
+        SectionPos[] section = new SectionPos[1];
+        queued.runUpdates((pos, previous) -> {
+            BlockState real = live.get(pos.getX(), pos.getY(), pos.getZ());
+            if (real == null) return;
+            if (section[0] == null) section[0] = SectionPos.of(pos);
+            BlockState displayed = Visibility.viewState(v, map, live, pos.getX(), pos.getY(), pos.getZ(), real);
+            changes.put(SectionPos.sectionRelativePos(pos), displayed);
+            if (displayed == real && real.hasBlockEntity()) {
+                BlockEntity blockEntity = level.getBlockEntity(pos);
+                if (blockEntity != null && blockEntity.getUpdatePacket() instanceof Packet<?> packet) updates.add(packet);
+            }
+        });
+        if (!changes.isEmpty()) updates.addFirst(new ClientboundSectionBlocksUpdatePacket(section[0], changes));
+        return updates;
     }
 
     private static boolean isLightKey(PlayerView v, long key) {
@@ -1037,7 +1076,7 @@ public final class GuardianManager {
         batches.sort((a, b) -> Double.compare((double) a[2], (double) b[2]));
         for (Object[] b : batches) {
             @SuppressWarnings("unchecked") List<Packet<?>> packets = (List<Packet<?>>) b[1];
-            emit(v, (long) b[0], packets, urgent);
+            emit(v, level, (long) b[0], packets, urgent);
         }
 
         if (GuardianConfig.get().hideLight) {
@@ -1047,7 +1086,7 @@ public final class GuardianManager {
                 ChunkObfuscator.maskLight(v, level, live, pkt.getLightData(), cp.x, cp.z);
                 List<Packet<?>> one = new ArrayList<>(1);
                 one.add(pkt);
-                emit(v, e.getKey() ^ LIGHT_KEY_SALT, one, urgent);
+                emit(v, level, e.getKey() ^ LIGHT_KEY_SALT, one, urgent);
             }
         }
     }

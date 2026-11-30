@@ -25,8 +25,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Anti-ESP on Paper: entities without line of sight are hidden with Player#hideEntity (plugin-scoped, so it never
- * fights vanish plugins). Raycasts run one task per player in parallel against a ChunkGrid snapshot.
+ * Anti-ESP on Paper: entities without line of sight are culled from outgoing packets. Raycasts run one task per
+ * player in parallel against a ChunkGrid snapshot.
  */
 public final class EntityCuller {
     private EntityCuller() {}
@@ -97,7 +97,8 @@ public final class EntityCuller {
                     continue;
                 }
                 ServerPlayer sp = v.handle();
-                Job job = new Job(v, eyes(v, sp, cfg));
+                Job job = new Job(v, eyes(sp));
+                long context = viewKey(job.eyes, v.blockEpoch, (now + (v.uuid.hashCode() & 31)) / 20);
                 if (cleanup) job.alive = new IntOpenHashSet();
                 for (Entity e : all) {
                     if (e == sp) continue;
@@ -107,16 +108,21 @@ public final class EntityCuller {
                         job.exempt.add(e);
                         continue;
                     }
-                    long key = geometryKey(job.eyes[0], e.getBoundingBox(), v.blockEpoch);
+                    boolean player = e instanceof ServerPlayer;
+                    Vec3 movement = player ? Vec3.ZERO : e.getDeltaMovement();
+                    AABB bounds = e.getBoundingBox();
+                    long key = geometryKey(context, bounds, movement);
                     if (v.entityCheckKey.get(e.getId()) == key && v.entityState.get(e.getId()) >= 0) {
                         if (v.entityState.get(e.getId()) == 1) v.entityLastSeen.put(e.getId(), now);
                         continue;
                     }
-                    job.targets.add(new Target(e, e.getId(), e.getBoundingBox(), velocity(e), key));
+                    job.targets.add(new Target(e, e.getId(), bounds, movement, key));
                 }
-                job.grid = ChunkGrid.capture(level, sp.getBlockX(), sp.getBlockZ(), Math.min(viewDist, 160));
+                if (!job.targets.isEmpty()) {
+                    job.grid = ChunkGrid.capture(level, sp.getBlockX(), sp.getBlockZ(), Math.min(viewDist, 160));
+                    tasks.add(() -> job.run(cfg, now));
+                }
                 jobs.add(job);
-                tasks.add(() -> job.run(cfg, now));
             }
 
             Parallel.runAll(tasks);
@@ -196,12 +202,12 @@ public final class EntityCuller {
 
     /**
      * Where the player can see from: the eyes (index 0), the F5 front/back cameras (4 blocks along the look
-     * direction, stopping at the first wall like the vanilla camera) and the movement-predicted eyes.
+     * direction, stopping before the first wall).
      */
-    private static Vec3[] eyes(PlayerView v, ServerPlayer sp, GuardianConfig cfg) {
+    private static Vec3[] eyes(ServerPlayer sp) {
         Entity cam = sp.getCamera() != null ? sp.getCamera() : sp;
         Vec3 eye = cam.getEyePosition();
-        List<Vec3> out = new ArrayList<>(4);
+        List<Vec3> out = new ArrayList<>(3);
         out.add(eye);
         BlockReader r = BlockReader.live((ServerLevel) cam.level());
         Vec3 look = cam.getLookAngle();
@@ -209,22 +215,18 @@ public final class EntityCuller {
             Vec3 f5 = f5Camera(r, eye, look.scale(dir));
             if (f5.distanceToSqr(eye) > 0.25) out.add(f5);
         }
-        int pt = cfg.entityPredictTicks;
-        if (pt > 0 && v.velX * v.velX + v.velY * v.velY + v.velZ * v.velZ > 1.0e-4) {
-            out.add(eye.add(v.velX * pt, v.velY * pt, v.velZ * pt));
-        }
         return out.toArray(new Vec3[0]);
     }
 
-    private static Vec3 f5Camera(BlockReader r, Vec3 eye, Vec3 dir) {
-        Vec3 last = eye;
-        for (double d = 0.25; d <= 4.0; d += 0.25) {
-            Vec3 p = eye.add(dir.scale(d));
-            net.minecraft.world.level.block.state.BlockState s = r.get((int) Math.floor(p.x), (int) Math.floor(p.y), (int) Math.floor(p.z));
-            if (s == null || BlockRules.isEspOccluder(s)) break;
-            last = p;
+    static Vec3 f5Camera(BlockReader r, Vec3 eye, Vec3 direction) {
+        Vec3 offset = direction.scale(4);
+        double fraction = Raycast.cameraFraction(r, eye, eye.add(offset));
+        for (int corner = 0; corner < 8 && fraction > 0; corner++) {
+            Vec3 start = eye.add((corner & 1) == 0 ? -0.1 : 0.1, (corner & 2) == 0 ? -0.1 : 0.1,
+                    (corner & 4) == 0 ? -0.1 : 0.1);
+            fraction = Math.min(fraction, Raycast.cameraFraction(r, start, start.add(offset)));
         }
-        return last;
+        return eye.add(offset.scale(fraction));
     }
 
     private static boolean isSpectateTag(Entity e) {
@@ -241,24 +243,18 @@ public final class EntityCuller {
         return e.isCurrentlyGlowing();
     }
 
-    private static Vec3 velocity(Entity e) {
-        if (e instanceof ServerPlayer sp) {
-            PlayerView tv = GuardianManager.get(sp.getUUID());
-            if (tv != null) return new Vec3(tv.velX, tv.velY, tv.velZ);
-        }
-        return e.getDeltaMovement();
-    }
-
     private static int computeVisible(PlayerView v, Vec3[] eyes, BlockReader reader, Target t, GuardianConfig cfg, long now) {
         AABB box = t.box;
         Vec3 center = box.getCenter();
+        boolean player = t.entity instanceof ServerPlayer;
         double alwaysD = cfg.entityAlwaysVisibleDistance;
-        if (eyes[0].distanceToSqr(center) <= alwaysD * alwaysD) return mark(v, t.id, now, true, cfg);
-        if (inHiddenCells(v, reader, box)) return mark(v, t.id, now, false, cfg);
+        if (!player && eyes[0].distanceToSqr(center) <= alwaysD * alwaysD) return mark(v, t.id, now, true, cfg);
+        if (inHiddenCells(v, reader, box)) return player ? HIDDEN : mark(v, t.id, now, false, cfg);
         if (v.aboveGround && isUnderground(reader, box, cfg)
                 && eyes[0].distanceToSqr(center) > cfg.undergroundCloseDistance * cfg.undergroundCloseDistance) {
-            return mark(v, t.id, now, false, cfg);
+            return player ? HIDDEN : mark(v, t.id, now, false, cfg);
         }
+        if (player) return visibleFromAnyEye(reader, eyes, box) ? SEEN : HIDDEN;
         int pt = cfg.entityPredictTicks;
         AABB[] boxes;
         if (pt <= 0 || t.velocity.lengthSqr() <= 1.0e-4) {
@@ -270,22 +266,14 @@ public final class EntityCuller {
             boxes = new AABB[]{box, box.move(t.velocity.scale(pt))};
         }
         for (AABB b : boxes) {
-            AABB bb = b.inflate(0.05);
-            Vec3 c = bb.getCenter();
-            Vec3[] pts = {
-                    c, new Vec3(c.x, bb.maxY - 0.05, c.z),
-                    new Vec3(bb.minX, bb.minY, bb.minZ), new Vec3(bb.maxX, bb.minY, bb.minZ),
-                    new Vec3(bb.minX, bb.minY, bb.maxZ), new Vec3(bb.maxX, bb.minY, bb.maxZ),
-                    new Vec3(bb.minX, bb.maxY, bb.minZ), new Vec3(bb.maxX, bb.maxY, bb.minZ),
-                    new Vec3(bb.minX, bb.maxY, bb.maxZ), new Vec3(bb.maxX, bb.maxY, bb.maxZ)
-            };
-            for (Vec3 from : eyes) {
-                for (Vec3 to : pts) {
-                    if (Raycast.isClear(reader, from, to)) return mark(v, t.id, now, true, cfg);
-                }
-            }
+            if (visibleFromAnyEye(reader, eyes, b)) return mark(v, t.id, now, true, cfg);
         }
         return mark(v, t.id, now, false, cfg);
+    }
+
+    static boolean visibleFromAnyEye(BlockReader reader, Vec3[] eyes, AABB box) {
+        for (Vec3 eye : eyes) if (Raycast.hasVisibleSample(reader, eye, box)) return true;
+        return false;
     }
 
     private static boolean isUnderground(BlockReader r, AABB b, GuardianConfig cfg) {
@@ -314,15 +302,21 @@ public final class EntityCuller {
         return last != Long.MIN_VALUE && now - last <= cfg.entityLingerTicks ? LINGER : HIDDEN;
     }
 
-    private static long geometryKey(Vec3 eye, AABB b, long epoch) {
-        long h = 1469598103934665603L;
-        h = (h ^ Math.round(eye.x * 4)) * 1099511628211L;
-        h = (h ^ Math.round(eye.y * 4)) * 1099511628211L;
-        h = (h ^ Math.round(eye.z * 4)) * 1099511628211L;
-        h = (h ^ Math.round(b.minX * 4)) * 1099511628211L;
-        h = (h ^ Math.round(b.minY * 4)) * 1099511628211L;
-        h = (h ^ Math.round(b.minZ * 4)) * 1099511628211L;
-        h = (h ^ Math.round(b.maxY * 4)) * 1099511628211L;
-        return (h ^ epoch) * 1099511628211L;
+    static long viewKey(Vec3[] eyes, long epoch, long refresh) {
+        long hash = (1469598103934665603L ^ epoch ^ Long.rotateLeft(refresh, 32)) * 1099511628211L;
+        for (Vec3 eye : eyes) hash = geometryKey(hash, eye.x, eye.y, eye.z);
+        return hash;
+    }
+
+    private static long geometryKey(long context, AABB bounds, Vec3 velocity) {
+        long hash = geometryKey(context, bounds.minX, bounds.minY, bounds.minZ);
+        hash = geometryKey(hash, bounds.maxX, bounds.maxY, bounds.maxZ);
+        return geometryKey(hash, velocity.x, velocity.y, velocity.z);
+    }
+
+    private static long geometryKey(long hash, double x, double y, double z) {
+        hash = (hash ^ Math.round(x * 16)) * 1099511628211L;
+        hash = (hash ^ Math.round(y * 16)) * 1099511628211L;
+        return (hash ^ Math.round(z * 16)) * 1099511628211L;
     }
 }

@@ -346,7 +346,7 @@ public final class SelfTest {
         return new FloodCaster.Predict(false, cfg.predictShellDepth, cfg.predictRange, 0, 0, 0, 0,
                 v.aboveGround ? cfg.undergroundDepth : -1, cfg.undergroundCloseDistance * cfg.undergroundCloseDistance,
                 cfg.playerRevealRadius, cfg.extendedFloodRadius, cfg.extendedNodeCap, skyMinY,
-                cfg.baseShellDepth, false); // sky-skip equivalence is measured without the void shell
+                cfg.baseShellDepth, false, cfg.lineOfSightOres); // sky-skip equivalence measured without the void shell
     }
 
     // ------------------------------------------------------------------ checks

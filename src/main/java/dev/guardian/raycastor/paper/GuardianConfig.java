@@ -28,7 +28,7 @@ public final class GuardianConfig {
 
     private static String currentPluginVersion = "dev";
     private static boolean loadedOnce;
-    private static final int CURRENT_VERSION = 10;
+    private static final int CURRENT_VERSION = 11;
 
     /** Bumped when defaults change; older files get the new defaults for the changed fields. */
     public int configVersion = 1;
@@ -213,6 +213,12 @@ public final class GuardianConfig {
     public int blockEntityShellDepth = 1;
     /** Ores inside the revealed wall layers are only real this many layers deep (1 = only when touching visible space). */
     public int oreShellDepth = 1;
+    /**
+     * Reachable is not visible: an ore or container on the wall of a cave the flood reached around a corner is only
+     * revealed if there is an actual line of sight from the eyes / the vanilla F5 camera. Stops x-ray clients reading
+     * the diamond ore 5 blocks away in a cave the strip-miner has not opened yet.
+     */
+    public boolean lineOfSightOres = true;
     /** Recompute visibility once the player's eye moved this many blocks (or a nearby block changed). */
     public double recomputeDistance = 3.0;
     /** Minimum ticks between two full recomputes for one player (instant local patches are not limited). */
@@ -466,6 +472,10 @@ public final class GuardianConfig {
         if (configVersion < 9) {
             // v9: never re-hide what the client already saw (walls flickering while moving fast)
             if (rehideDistance == 48) rehideDistance = 0;
+        }
+        if (configVersion < 11) {
+            // v11: line-of-sight gate for ores (x-ray could read ores around a corner in a connected cave)
+            lineOfSightOres = true;
         }
         if (configVersion < 10) {
             // v10: End islands are unloaded (not filled with end stone); enclosed bases see void behind the walls

@@ -84,6 +84,8 @@ public final class GuardianGui implements Listener {
                             c -> c.hideOres, c -> c.hideOres = !c.hideOres),
                     new Toggle(Material.RAW_GOLD_BLOCK, "Hide Every Ore", "Every _ore block, raw ore block and\nancient debris, in every dimension", true,
                             c -> c.hideAllOres, c -> c.hideAllOres = !c.hideAllOres),
+                    new Toggle(Material.SPYGLASS, "Ores Need Line of Sight", "An ore in a cave you can reach but\nnot see (around a corner) stays stone", true,
+                            c -> c.lineOfSightOres, c -> c.lineOfSightOres = !c.lineOfSightOres),
                     new Toggle(Material.AMETHYST_CLUSTER, "Amethyst Patch", "Geodes (budding, clusters and the\ncalcite shell) stay hidden", true,
                             c -> c.hideAmethyst, c -> c.hideAmethyst = !c.hideAmethyst),
                     new Toggle(Material.GLOWSTONE, "Light Debug Patch", "No light data for hidden places\n(F3 light level / light ESP)", true,

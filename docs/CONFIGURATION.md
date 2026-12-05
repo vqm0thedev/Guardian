@@ -27,7 +27,7 @@ Inside a sealed space whose wall is player-made (or a small hand-dug room), Guar
 
 In the End, non-natural blocks (planks, bricks, glass, chests, End city blocks) are only sent where the flood-cast reveals them. A base on a distant island or under the island surface stays real on the server and is void for a player who is far away. Natural end stone, obsidian and bedrock are always sent so the dimension still looks like the End. `endUnloadUnseen: false` restores solid end stone instead of void, and `endProtection: false` disables End hiding entirely.
 
-`hideAllOres: true` (default) hides every `_ore` block, every raw ore block and ancient debris in every dimension. `rotateSeedHash: true` sends a different fake hashed seed on each login, and biome updates are withheld for chunks outside the flood radius.
+`hideAllOres: true` (default) hides every `_ore` block, every raw ore block and ancient debris in every dimension. `lineOfSightOres: true` (default) also requires an ore or container to be in real line of sight from the player's eyes (or the vanilla F5 camera) before it is revealed: an ore three blocks away in a cave the player can reach but has not opened stays disguised as stone, instead of being readable through the wall by an x-ray client. `rotateSeedHash: true` sends a different fake hashed seed on each login, and biome updates are withheld for chunks outside the flood radius.
 
 ## Tick performance
 

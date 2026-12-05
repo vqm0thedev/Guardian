@@ -40,7 +40,7 @@ public final class FloodCaster {
      */
     public record Predict(boolean mining, int shell, int range, double velX, double velY, double velZ, int velTicks,
                           int undergroundDepth, double closeDist2, int ball, int ext, int extCap, int skyMinY,
-                          int baseShell, boolean voidShell) {
+                          int baseShell, boolean voidShell, boolean losGate) {
         public static final int NO_SKY = Integer.MAX_VALUE;
     }
 
@@ -90,11 +90,15 @@ public final class FloodCaster {
         seeds.add(ox); seeds.add(oy); seeds.add(oz);
         seeds.add(ox); seeds.add(oy - 1); seeds.add(oz);
         IntArrayList walkSeeds = new IntArrayList();
+        // the vanilla F5 camera is a legitimate viewpoint: an ore around a corner can be visible from it
+        double[] camFront = null, camBack = null;
         double len = Math.sqrt(lookX * lookX + lookY * lookY + lookZ * lookZ);
         if (len > 1.0e-6) {
-            // F5 front and back camera
-            walk(grid, walkSeeds, eyeX, eyeY, eyeZ, lookX / len, lookY / len, lookZ / len, CAMERA_DISTANCE + 0.2);
-            walk(grid, walkSeeds, eyeX, eyeY, eyeZ, -lookX / len, -lookY / len, -lookZ / len, CAMERA_DISTANCE + 0.2);
+            double fx = lookX / len, fy = lookY / len, fz = lookZ / len;
+            camFront = new double[3];
+            camBack = new double[3];
+            walk(grid, walkSeeds, eyeX, eyeY, eyeZ, fx, fy, fz, CAMERA_DISTANCE + 0.2, camFront);
+            walk(grid, walkSeeds, eyeX, eyeY, eyeZ, -fx, -fy, -fz, CAMERA_DISTANCE + 0.2, camBack);
         }
         if (predict != null && predict.velTicks > 0) {
             double vx = predict.velX, vy = predict.velY, vz = predict.velZ;
@@ -118,7 +122,7 @@ public final class FloodCaster {
         }
         RevealMap map = run(grid, cx, cy, cz, radius, nodeCap, shell, seeds, walkSeeds, true,
                 eyeX, eyeY, eyeZ, len > 1.0e-6 ? lookX / len : 0, len > 1.0e-6 ? lookY / len : 0,
-                len > 1.0e-6 ? lookZ / len : 0, predict);
+                len > 1.0e-6 ? lookZ / len : 0, predict, camFront, camBack);
         map.originX = eyeX;
         map.originY = eyeY;
         map.originZ = eyeZ;
@@ -137,7 +141,62 @@ public final class FloodCaster {
                                          double eyeX, double eyeY, double eyeZ, double lookX, double lookY, double lookZ,
                                          Predict predict) {
         return run(reader, cx, cy, cz, radius, nodeCap, shell, openedCells, new IntArrayList(), false,
-                eyeX, eyeY, eyeZ, lookX, lookY, lookZ, predict);
+                eyeX, eyeY, eyeZ, lookX, lookY, lookZ, predict, null, null);
+    }
+
+    /**
+     * True when a wall cell can actually be seen from one of the viewpoints. Reachability is not visibility: a cave
+     * two blocks past a corner is reached by the flood but the ore on its wall is not in the player's line of sight.
+     * This is the difference between "can walk into that space" and "can look at that block" and it is what stops
+     * an x-ray client from reading a diamond ore around a corner.
+     *
+     * <p>Directions: the eye -> the cell centre, and the same from the F5 front/back cameras (vanilla lets a player
+     * legitimately look through those). A cell only needs one clear ray. Rays are limited to
+     * {@code cfg.exposureRayDistance} so this stays cheap; anything further is treated as not visible, which is also
+     * what the client would show at that distance inside a cave.
+     */
+    private static boolean inSight(BlockReader grid, int x, int y, int z,
+                                   double eyeX, double eyeY, double eyeZ,
+                                   double[] camFront, double[] camBack, double maxDist) {
+        if (clear(grid, eyeX, eyeY, eyeZ, x + 0.5, y + 0.5, z + 0.5, maxDist)) return true;
+        if (camFront != null && clear(grid, camFront[0], camFront[1], camFront[2], x + 0.5, y + 0.5, z + 0.5, maxDist)) return true;
+        if (camBack != null && clear(grid, camBack[0], camBack[1], camBack[2], x + 0.5, y + 0.5, z + 0.5, maxDist)) return true;
+        return false;
+    }
+
+    /** DDA from `from` towards a cell centre; destination itself is allowed to be solid (that is the block we test). */
+    private static boolean clear(BlockReader grid, double x0, double y0, double z0,
+                                 double x1, double y1, double z1, double maxDist) {
+        double dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+        double len2 = dx * dx + dy * dy + dz * dz;
+        if (len2 > maxDist * maxDist) return false;
+        double len = Math.sqrt(len2);
+        if (len < 1.0e-9) return true;
+        double step = 0.2; // 5 samples per block: no 1-pixel gaps at corners
+        int ex = (int) Math.floor(x1), ey = (int) Math.floor(y1), ez = (int) Math.floor(z1);
+        int scx = Integer.MIN_VALUE, scy = 0, scz = 0;
+        boolean sectionClear = false;
+        // march from just past the eye, so the eye's own cell never blocks
+        for (double t = step; t < len; t += step) {
+            double p = t / len;
+            int bx = (int) Math.floor(x0 + dx * p);
+            int by = (int) Math.floor(y0 + dy * p);
+            int bz = (int) Math.floor(z0 + dz * p);
+            if (bx == ex && by == ey && bz == ez) return true; // reached the tested cell
+            int sx = bx >> 4, sy = by >> 4, sz = bz >> 4;
+            if (sx != scx || sy != scy || sz != scz) {
+                scx = sx;
+                scy = sy;
+                scz = sz;
+                // a section whose palette has no occluder cannot block: skip its block reads entirely
+                sectionClear = !grid.sectionMayOcclude(sx, sy, sz);
+            }
+            if (sectionClear) continue;
+            BlockState st = grid.get(bx, by, bz);
+            if (st == null) return false; // unloaded / unknown: never prove visibility through it
+            if (BlockRules.isEspOccluder(st)) return false;
+        }
+        return true;
     }
 
     /**
@@ -160,6 +219,12 @@ public final class FloodCaster {
     /** Walk from the eye along a direction through transparent cells, adding each as a seed, until a wall. */
     private static void walk(BlockReader grid, IntArrayList out, double x, double y, double z,
                              double dx, double dy, double dz, double maxDist) {
+        walk(grid, out, x, y, z, dx, dy, dz, maxDist, null);
+    }
+
+    /** @param camera when non-null, receives {x,y,z} of the last transparent cell (the clipped F5 camera). */
+    private static void walk(BlockReader grid, IntArrayList out, double x, double y, double z,
+                             double dx, double dy, double dz, double maxDist, double[] camera) {
         int lastX = Integer.MIN_VALUE, lastY = 0, lastZ = 0;
         for (double d = 0.25; d <= maxDist; d += 0.25) {
             int bx = (int) Math.floor(x + dx * d), by = (int) Math.floor(y + dy * d), bz = (int) Math.floor(z + dz * d);
@@ -172,13 +237,19 @@ public final class FloodCaster {
             out.add(bx);
             out.add(by);
             out.add(bz);
+            if (camera != null) {
+                camera[0] = bx + 0.5;
+                camera[1] = by + 0.5;
+                camera[2] = bz + 0.5;
+            }
         }
     }
 
     private static RevealMap run(BlockReader grid, int ox, int oy, int oz, int radius, int nodeCap, int shell,
                                  IntArrayList forcedSeeds, IntArrayList passableSeeds, boolean forceSolidSeeds,
                                  double eyeX, double eyeY, double eyeZ, double lookX, double lookY, double lookZ,
-                                 Predict predict) {
+                                 Predict predict, double[] camFront, double[] camBack) {
+        final boolean losGate = predict != null && predict.losGate();
         final int s = radius * 2 + 1;
         final int s2 = s * s;
         final int total = s2 * s;
@@ -264,7 +335,18 @@ public final class FloodCaster {
                     dist[n] = 1;
                     queue[tail++] = n;
                 } else {
-                    dist[n] = 2; // first wall layer
+                    // Reachable is not visible. An ore / container sitting on the wall of a cave reached around a
+                    // corner is in the flood but not in the player's line of sight: tested here, it stays unrevealed
+                    // (so it is disguised), instead of being sent as a real block an x-ray client could read.
+                    // Non-hideable wall blocks need no test: they are always sent as themselves, so the LOS rotation
+                    // would only cost CPU (the flood already proves the face is reachable).
+                    BlockState wall = grid.get(bx + nx, by + ny, bz + nz);
+                    if (losGate && wall != null && BlockRules.isHideable(wall)
+                            && !inSight(grid, bx + nx, by + ny, bz + nz, eyeX, eyeY, eyeZ,
+                            camFront, camBack, radius)) {
+                        continue; // not revealed: viewState disguises it
+                    }
+                    dist[n] = 2; // first wall layer, confirmed visible
                     shellQueue[shTail++] = n;
                 }
             }
@@ -384,8 +466,15 @@ public final class FloodCaster {
                         if (t != BlockReader.UNKNOWN && ny >= t) continue; // open sky: never hidden, don't burn the cap on it
                     }
                     q.enqueue(nk);
+                } else if (BlockRules.isHideable(st) && p.losGate()) {
+                    // a big cave bending around a corner: same rule as the main flood, only emit the ore if the eye
+                    // can actually see it (extended air was reached by walking the cave, not by looking at this face)
+                    if (clear(grid, eyeX, eyeY, eyeZ, nx + 0.5, ny + 0.5, nz + 0.5, radius * 2.0)) {
+                        map.put(nx, ny, nz, 1);
+                    }
+                } else {
+                    map.put(nx, ny, nz, 1); // visible wall face
                 }
-                else map.put(nx, ny, nz, 1); // visible wall face
             }
         }
     }

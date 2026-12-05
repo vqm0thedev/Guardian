@@ -406,7 +406,8 @@ public final class GuardianManager {
                 v.aboveGround ? cfg.undergroundDepth : -1, closeDist2(v, cfg),
                 cfg.playerRevealRadius,
                 extended ? (int) Math.round(cfg.extendedFloodRadius * Math.min(1.0, LoadGovernor.floodRadius() / (double) cfg.floodRadius)) : 0,
-                cfg.extendedNodeCap, skyMinY(v, cfg), cfg.baseShellDepth, cfg.voidBehindShell);
+                cfg.extendedNodeCap, skyMinY(v, cfg), cfg.baseShellDepth, cfg.voidBehindShell,
+                cfg.lineOfSightOres);
     }
 
     /** Underground separation: what's this close is always shown; more when you move fast (falling down a hole). */

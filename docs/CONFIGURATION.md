@@ -21,6 +21,14 @@ Install the first live-capable bootstrap with a normal server restart. Startup a
 
 Public releases do not require credentials. For a private repository (or additional API quota), set `GUARDIAN_GITHUB_TOKEN` in the server process environment using a fine-grained token restricted to this repository with **Contents: Read-only**. Do not put the token in YAML, a release, or a commit.
 
+## Base shells and the End
+
+Inside a sealed space whose wall is player-made (or a small hand-dug room), Guardian sends 3 real wall layers and then void: x-ray and freecam clients get nothing behind the walls, while the server keeps every real block so farms, redstone and mobs keep working. The same shell covers trial chambers, strongholds, ancient cities, mineshafts and similar sealed structures. Set `voidBehindShell: false` to go back to fake rock, and `baseShellDepth` to change the wall layers.
+
+In the End, non-natural blocks (planks, bricks, glass, chests, End city blocks) are only sent where the flood-cast reveals them. A base on a distant island or under the island surface stays real on the server and is void for a player who is far away. Natural end stone, obsidian and bedrock are always sent so the dimension still looks like the End. `endUnloadUnseen: false` restores solid end stone instead of void, and `endProtection: false` disables End hiding entirely.
+
+`hideAllOres: true` (default) hides every `_ore` block, every raw ore block and ancient debris in every dimension. `rotateSeedHash: true` sends a different fake hashed seed on each login, and biome updates are withheld for chunks outside the flood radius.
+
 ## Tick performance
 
 Changing visibility settings queues fresh visibility maps on the flood-cast workers. Full chunk refreshes are spread across ticks and players using `resendChunksPerTick` (per player) and `maxResendChunksPerTick` (server-wide). Smart Scheduling reduces the shared budget when MSPT rises. Existing chunks may take a little longer to finish refreshing after a settings change.

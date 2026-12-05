@@ -236,7 +236,7 @@ public final class SelfTest {
                         viewDiffs++;
                         boolean inCube = Math.abs(x - (int) Math.floor(eye.x)) <= cfg.floodRadius && Math.abs(y - (int) Math.floor(eye.y)) <= cfg.floodRadius
                                 && Math.abs(z - (int) Math.floor(eye.z)) <= cfg.floodRadius;
-                        int kind = (a == real ? 0 : 2) + (inCube ? 0 : 1); // 0: new shows more in cube, 1: more outside, 2: new hides in cube, 3: hides outside
+                        int kind = (a == real ? 0 : 2) + (inCube ? 0 : 1); // 0: skip shows more in cube, 1: more outside, 2: skip hides in cube, 3: hides outside
                         diffKinds[kind]++;
                         if (diffSamples.size() < 6 && kind == 2) diffSamples.add(x + " " + y + " " + z + " real=" + real.getBlock().getDescriptionId()
                                 + " skipDepth=" + map.depth(x, y, z) + " fullDepth=" + full.depth(x, y, z) + " top=" + g.columnTop(x, z));
@@ -345,7 +345,8 @@ public final class SelfTest {
     private static FloodCaster.Predict predict(PlayerView v, GuardianConfig cfg, int skyMinY) {
         return new FloodCaster.Predict(false, cfg.predictShellDepth, cfg.predictRange, 0, 0, 0, 0,
                 v.aboveGround ? cfg.undergroundDepth : -1, cfg.undergroundCloseDistance * cfg.undergroundCloseDistance,
-                cfg.playerRevealRadius, cfg.extendedFloodRadius, cfg.extendedNodeCap, skyMinY);
+                cfg.playerRevealRadius, cfg.extendedFloodRadius, cfg.extendedNodeCap, skyMinY,
+                cfg.baseShellDepth, false); // sky-skip equivalence is measured without the void shell
     }
 
     // ------------------------------------------------------------------ checks
@@ -374,7 +375,8 @@ public final class SelfTest {
                         }
                     } else if (rs.isAir() && line != BlockReader.UNKNOWN && y < line - 2 && v.mode == WorldMode.SPLIT) {
                         out[3]++;
-                        if (cs.isAir() && !revealed) out[4]++;
+                        // void mode sends air on purpose past the wall shell: not something the client can mine
+                        if (!GuardianConfig.get().voidBehindShell && cs.isAir() && !revealed) out[4]++;
                     }
                 }
             }

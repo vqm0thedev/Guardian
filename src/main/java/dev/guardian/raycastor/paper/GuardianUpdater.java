@@ -28,7 +28,8 @@ import java.util.jar.JarFile;
 final class GuardianUpdater implements AutoCloseable {
     private static final long POLL_SECONDS = 30;
     private static final long STARTUP_WAIT_SECONDS = 3;
-    private static final String DEFAULT_REPOSITORY = "BlacknetSystem/Guardian";
+    private static final String DEFAULT_REPOSITORY = "vqm0thedev/Guardian";
+    private static final String PREVIOUS_DEFAULT_REPOSITORY = "BlacknetSystem/Guardian";
     private static final int MAX_DESCRIPTOR_BYTES = 64 * 1024;
 
     private final GuardianPlugin plugin;
@@ -90,6 +91,9 @@ final class GuardianUpdater implements AutoCloseable {
             }
             if (!config.getBoolean("enabled", true)) return null;
             String repository = config.getString("repository", DEFAULT_REPOSITORY).strip();
+            if (PREVIOUS_DEFAULT_REPOSITORY.equalsIgnoreCase(repository)) {
+                repository = DEFAULT_REPOSITORY;
+            }
             if (!GitHubReleases.REPOSITORY.matcher(repository).matches()) {
                 throw new IOException("repository must be a GitHub OWNER/REPO");
             }

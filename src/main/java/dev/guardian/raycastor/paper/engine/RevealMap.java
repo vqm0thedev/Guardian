@@ -17,6 +17,11 @@ public final class RevealMap {
     public double originX, originY, originZ;
     /** Look vector at compute time (F5 camera seeds depend on it). */
     public double lookX, lookY, lookZ;
+    /**
+     * True when the player's eyes are inside a player build (a base, a house): enough crafted blocks or block
+     * entities around the eye. Everything behind the wall shell is then sent as void instead of fake rock.
+     */
+    public boolean base;
 
     public static int localIndex(int x, int y, int z) {
         return ((y & 15) << 8) | ((z & 15) << 4) | (x & 15);
@@ -66,6 +71,7 @@ public final class RevealMap {
         out.lookX = base.lookX;
         out.lookY = base.lookY;
         out.lookZ = base.lookZ;
+        out.base = base.base;
         for (Long2ObjectMap.Entry<byte[]> e : patch.sections.long2ObjectEntrySet()) {
             byte[] p = e.getValue();
             byte[] b = base.sections.get(e.getLongKey());

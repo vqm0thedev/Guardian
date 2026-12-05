@@ -28,7 +28,7 @@ public final class GuardianConfig {
 
     private static String currentPluginVersion = "dev";
     private static boolean loadedOnce;
-    private static final int CURRENT_VERSION = 9;
+    private static final int CURRENT_VERSION = 10;
 
     /** Bumped when defaults change; older files get the new defaults for the changed fields. */
     public int configVersion = 1;
@@ -43,10 +43,25 @@ public final class GuardianConfig {
     public boolean surfaceHiding = true;
     /** Nether: everything that is not flood-cast visible is not sent. */
     public boolean netherHiding = true;
-    /** End: the inside of every island (caves, bases, chests) is disguised as end stone. */
+    /** End: anything a player cannot currently see (island interiors, bases, distant chunks) is hidden. */
     public boolean endProtection = true;
+    /**
+     * End: unseen cells are not sent at all. A base on a distant island or under the surface exists only on the
+     * server (farms keep running); the client gets void until the player is close enough to see it.
+     */
+    public boolean endUnloadUnseen = true;
+    /**
+     * Inside an enclosed space (a base, a trial chamber, a stronghold, a covered cave), cells past the 3-layer wall
+     * shell are sent as void instead of fake rock: an x-ray or freecam client sees nothing behind the walls.
+     * Open-sky views keep the natural rock fill.
+     */
+    public boolean voidBehindShell = true;
+    /** Wall layers kept real around an enclosed base before everything becomes void. */
+    public int baseShellDepth = 3;
     /** Ores / containers / spawners are disguised unless visible. */
     public boolean hideOres = true;
+    /** Hide every ore in the game (any block id ending in `_ore`, raw ore blocks, ancient debris), not just the listed tags. */
+    public boolean hideAllOres = true;
     /** Amethyst geodes (budding, clusters, calcite shell) are disguised unless visible. */
     public boolean hideAmethyst = true;
     /** Strip block+sky light from places the player cannot see (light-level debug / light ESP). */
@@ -166,6 +181,11 @@ public final class GuardianConfig {
     // ---------------- seed protection ----------------
     /** Hashed seed sent to clients instead of the real one. 0 = generate a random one on first start. */
     public long fakeSeedHash = 0;
+    /**
+     * Rotate the fake hashed seed on every login. The same fake hash across joins lets a tool correlate structure seeds
+     * between sessions; a fresh one per join removes that. World seed / structure seeds stay server-side either way.
+     */
+    public boolean rotateSeedHash = true;
 
     // ---------------- explosives ----------------
     /** Blocks added to the explosion radius when pre-revealing. */
@@ -447,6 +467,11 @@ public final class GuardianConfig {
             // v9: never re-hide what the client already saw (walls flickering while moving fast)
             if (rehideDistance == 48) rehideDistance = 0;
         }
+        if (configVersion < 10) {
+            // v10: End islands are unloaded (not filled with end stone); enclosed bases see void behind the walls
+            voidBehindShell = true;
+            endUnloadUnseen = true;
+        }
         if (configVersion < 8) {
             // v8: safer pregen on live servers
             if (pregenParallel == 8) pregenParallel = 4;
@@ -489,6 +514,7 @@ public final class GuardianConfig {
         stuckTicks = clamp(stuckTicks, 2, 40);
         rehideDistance = Math.max(-1, rehideDistance);
         predictShellDepth = clamp(predictShellDepth, shellDepth, 12);
+        baseShellDepth = clamp(baseShellDepth, 1, shellDepth);
         predictRange = clamp(predictRange, 2, 24);
         predictVelocityTicks = clamp(predictVelocityTicks, 0, 40);
         maxSchedulesPerTick = clamp(maxSchedulesPerTick, 1, 200);

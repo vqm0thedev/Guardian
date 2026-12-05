@@ -155,8 +155,9 @@ public final class GuardianManager {
                     || !m.player.getWorld().equals(player.getWorld())) return WorldMode.NONE;
             return m.mode;
         }
-        if (dev.guardian.raycastor.paper.staff.Perms.bypasses(player)) return WorldMode.NONE; // op / developer & owner
+        // Spectator is freecam: it must not bypass through a rank. Checked before the bypass rules.
         if (player.getGameMode() == GameMode.SPECTATOR && !cfg.obfuscateSpectators) return WorldMode.NONE;
+        if (dev.guardian.raycastor.paper.staff.Perms.bypasses(player)) return WorldMode.NONE; // op / developer & owner
         String dim = player.getWorld().getKey().toString();
         if (cfg.fullHideDimensions.contains(dim)) return cfg.netherHiding ? WorldMode.FULL_HIDE : WorldMode.GENERIC;
         if (cfg.splitDimensions.contains(dim)) return WorldMode.SPLIT;
@@ -405,7 +406,7 @@ public final class GuardianManager {
                 v.aboveGround ? cfg.undergroundDepth : -1, closeDist2(v, cfg),
                 cfg.playerRevealRadius,
                 extended ? (int) Math.round(cfg.extendedFloodRadius * Math.min(1.0, LoadGovernor.floodRadius() / (double) cfg.floodRadius)) : 0,
-                cfg.extendedNodeCap, skyMinY(v, cfg));
+                cfg.extendedNodeCap, skyMinY(v, cfg), cfg.baseShellDepth, cfg.voidBehindShell);
     }
 
     /** Underground separation: what's this close is always shown; more when you move fast (falling down a hole). */
@@ -833,6 +834,20 @@ public final class GuardianManager {
             explosionPredictions++;
             applyDiff(v, level, current, next, diffCandidates(v, current, next, null, patch.sectionKeys()));
         }
+    }
+
+    // ------------------------------------------------------------------ seed protection (biomes)
+
+    /**
+     * True when this chunk is inside the flood-cast radius, i.e. the player can legitimately see its terrain. Used to
+     * decide whether biome data may be sent: biome layouts are a seed-cracking oracle, so distant chunks lose theirs.
+     */
+    public static boolean chunkKnown(PlayerView v, int cx, int cz) {
+        RevealMap map = v.reveal;
+        if (map == null) return false;
+        double dx = (cx << 4) + 8 - map.originX, dz = (cz << 4) + 8 - map.originZ;
+        double r = GuardianConfig.get().floodRadius;
+        return dx * dx + dz * dz <= r * r;
     }
 
     /** Any thread: something went wrong for this player, rebuild their world on the next tick. */

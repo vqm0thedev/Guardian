@@ -36,6 +36,12 @@ public final class Visibility {
         };
     }
 
+    /** Inside an enclosed space, everything behind the walls is void instead of fake rock. */
+    public static boolean voidBehindShell(PlayerView v, RevealMap map) {
+        GuardianConfig cfg = GuardianConfig.get();
+        return cfg.voidBehindShell && map != null && map.base;
+    }
+
     /** Overworld: deeper than surfaceDepth under the surface / sea floor. */
     public static boolean isUnderSurface(PlayerView v, BlockReader r, int x, int y, int z) {
         if (v.mode != WorldMode.SPLIT || v.deep || !GuardianConfig.get().surfaceHiding) return false;
@@ -44,18 +50,31 @@ public final class Visibility {
     }
 
     /**
-     * End: a cell below the island's own end stone surface that does not touch open air (caves / bases dug into
-     * an island). Anything on top of an island (End cities, chorus trees) or floating (ships) is never disguised.
+     * End: anything the player cannot currently see. Player builds (planks, bricks, glass, chests...) are never sent
+     * unless the flood-cast reveals them, whether they sit on an island, under its surface, or hang in the void at
+     * another island: a base on a far island is unloaded for this player while it keeps running on the server.
+     * Natural island material is hidden only when it is enclosed under the island's own surface (caves, vaults);
+     * the island shell itself stays visible so the dimension still looks like the End.
      */
     public static boolean isEndInterior(PlayerView v, BlockReader r, int x, int y, int z) {
         if (v.mode != WorldMode.END || !GuardianConfig.get().endProtection) return false;
-        int terrain = r.terrainTop(x, z);
-        if (terrain == BlockReader.UNKNOWN || y >= terrain) return false;
+        BlockState s = r.get(x, y, z);
+        if (s == null) return false;
+        if (s.isAir()) return false; // air updates must always reach the client (mining never leaves ghost blocks)
+        if (!isEndTerrain(s)) return true; // a player build / End city block: seen or not at all
         if (isOutsideAir(r, x, y, z)) return false;
         for (int d = 0; d < 6; d++) {
             if (isOutsideAir(r, x + NX[d], y + NY[d], z + NZ[d])) return false;
         }
-        return true;
+        int terrain = r.terrainTop(x, z);
+        return terrain != BlockReader.UNKNOWN && y < terrain;
+    }
+
+    /** Natural End material: the island shell, the pillars and the exit portal. Never hidden by itself. */
+    private static boolean isEndTerrain(BlockState s) {
+        return s.is(net.minecraft.world.level.block.Blocks.END_STONE)
+                || s.is(net.minecraft.world.level.block.Blocks.OBSIDIAN)
+                || s.is(net.minecraft.world.level.block.Blocks.BEDROCK);
     }
 
     /** Transparent cell above the top or below the bottom of its column = the open void around End islands. */
@@ -95,6 +114,9 @@ public final class Visibility {
         }
         int depth = map == null ? -1 : map.depth(x, y, z);
         GuardianConfig cfg = GuardianConfig.get();
+        // inside an enclosed space nothing exists past the wall shell: an x-ray or freecam client sees void.
+        // A cell next to revealed space is the wall the player is looking at (or just placed): always real.
+        BlockState hidden = voidBehindShell(v, map) && !touchesVisibleAir(map, x, y, z) ? BlockRules.AIR : null;
         if (depth >= 0) {
             // visible, but containers/spawners deeper in the wall than blockEntityShellDepth stay disguised
             // ores / containers inside the revealed wall shell stay disguised until they touch visible space:
@@ -102,15 +124,32 @@ public final class Visibility {
             // Breaking the block in front exposes them in the same tick (instant reveal).
             if (depth > 0 && BlockRules.isHideable(real)
                     && depth > (real.hasBlockEntity() ? cfg.blockEntityShellDepth : cfg.oreShellDepth)) {
-                return BlockRules.solidFiller(v.mode, x, y, z);
+                return hidden != null ? hidden : BlockRules.solidFiller(v.mode, x, y, z);
             }
             return real;
         }
+        if (hidden != null) return hidden;
         if (isHiddenZone(v, y)) return cfg.hiddenZoneSolid ? BlockRules.solidFiller(v.mode, x, y, z) : BlockRules.AIR;
         if (isUnderSurface(v, r, x, y, z)) return BlockRules.solidFiller(v.mode, x, y, z);
-        if (isEndInterior(v, r, x, y, z)) return BlockRules.END_STONE;
+        // End: island interiors, End cities and bases are void, never solid end stone (see the terraces it caused)
+        if (isEndInterior(v, r, x, y, z)) {
+            if (touchesVisibleAir(map, x, y, z)) return real; // the face the player is looking at / just placed
+            return GuardianConfig.get().endUnloadUnseen ? BlockRules.AIR : BlockRules.END_STONE;
+        }
         if (BlockRules.isHideable(real) && !isExposed(v, r, x, y, z)) return BlockRules.solidFiller(v.mode, x, y, z);
         return real;
+    }
+
+    /**
+     * A neighbour is open, visible space (flood depth 0): this block is on the face the player is looking at, or the
+     * block they just placed into that space. Only that exact face is kept real; one layer further out is void.
+     */
+    public static boolean touchesVisibleAir(RevealMap map, int x, int y, int z) {
+        if (map == null) return false;
+        for (int d = 0; d < 6; d++) {
+            if (map.depth(x + NX[d], y + NY[d], z + NZ[d]) == 0) return true;
+        }
+        return false;
     }
 
     /** Visible from the open world: a transparent neighbour lit by the sky (or open void air in the End). */
@@ -142,6 +181,11 @@ public final class Visibility {
         if (!v.active() || !GuardianConfig.get().hideLight) return false;
         RevealMap m = v.reveal;
         if (m != null && m.hasSection(chunkX, sectionY, chunkZ)) return false;
+        // inside a base everything past the walls is void: its light would trace the base layout
+        if (voidBehindShell(v, m)) return true;
+        // End: a section the flood never reached can hide a base / End city. Its light (lamps, glowstone) would trace
+        // the layout even when the blocks themselves are withheld.
+        if (v.mode == WorldMode.END && GuardianConfig.get().endProtection) return true;
         int minY = sectionY << 4, maxY = minY + 15;
         if (isHiddenZone(v, minY) && isHiddenZone(v, maxY)) return true;
         return chunkMinLine != BlockReader.UNKNOWN && v.mode == WorldMode.SPLIT && !v.deep

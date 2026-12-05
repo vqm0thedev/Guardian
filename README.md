@@ -10,12 +10,12 @@ Guardian is a server-side Minecraft plugin that hides information the client doe
 
 | Protection | What Guardian does |
 | --- | --- |
-| **X-ray and base ESP** | Disguises hidden terrain and masks ores, containers, spawners, and other configured blocks. It reveals real blocks as players get legitimate access, without changing the saved world. |
+| **X-ray and base ESP** | Disguises hidden terrain and masks ores, containers, spawners, and other configured blocks. Inside an enclosed base the client gets 3 real wall layers and then void, so an x-ray client has nothing behind the wall while the server keeps the real blocks. Every ore in the game can be hidden. It reveals real blocks as players get legitimate access, without changing the saved world. |
 | **Player and mob ESP** | Withholds occluded entities when there is no clear sightline. It checks the player's eyes and possible vanilla F5 camera positions. A vanilla nametag disappears with its player entity; tags drawn separately by other plugins may behave differently. |
 | **Freecam interactions** | Blocks interactions when confirmed solid cover separates the target from the real player. Repeated blocked actions can alert staff; moving the camera quickly by itself isn't an alert. |
 | **Anti-kelp and growth ESP** | Filters distant, out-of-sight growth updates for kelp, crops, sugar cane, bamboo, vines, and more. Farms and block growth still run normally on the server. |
 | **Other packet leaks** | Can mask light and cave biomes and filter sounds, block events, particles, and explosions that could reveal hidden activity. |
-| **Seed privacy** | Can replace the hashed seed sent to clients. This removes one clue; it does not guarantee that the world seed can't be inferred. |
+| **Seed privacy** | Can replace the hashed seed sent to clients, optionally rotating it on each join, and withholds biome updates for hidden chunks (biome layouts are a seed-cracking oracle). This removes several clues; it does not guarantee that the world seed can't be inferred. |
 
 Guardian limits what clients receive. It doesn't detect or block the installation of client mods, and it doesn't promise to stop every cheat. Compatibility with translated protocols, Bedrock bridges, and plugins that rewrite packets or nametags should be tested on your server.
 

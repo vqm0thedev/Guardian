@@ -128,9 +128,10 @@ public final class ChunkObfuscator {
         int bx = cx << 4, bz = cz << 4;
         byte[] arr = map == null ? null : map.section(SectionPos.asLong(cx, sy, cz));
         boolean hidTop = Visibility.isHiddenZone(v, maxY), hidBottom = Visibility.isHiddenZone(v, minY);
+        boolean voidFill = Visibility.voidBehindShell(v, map);
         PalettedContainer<Holder<Biome>> ownBiomes = biomes(orig);
 
-        if (hidTop && hidBottom) {
+        if (hidTop && hidBottom && !voidFill) {
             // solid (default): rock, so no sky shows through and the client never floods caves with sunlight
             boolean solid = GuardianConfig.get().hiddenZoneSolid;
             LevelChunkSection out = solid
@@ -147,15 +148,33 @@ public final class ChunkObfuscator {
             }
             return out;
         }
+        if (hidTop && hidBottom) {
+            // enclosed base: the section starts as void and only the flood-cast-revealed cells exist
+            LevelChunkSection out = new LevelChunkSection(level.palettedContainerFactory().createForBlockStates(),
+                    biomesFor(ownBiomes, arr, surfaceBiomes));
+            if (arr == null) return out;
+            for (int idx = 0; idx < 4096; idx++) {
+                if (arr[idx] == 0) continue;
+                int lx = idx & 15, lz = (idx >> 4) & 15, ly = idx >> 8;
+                BlockState real = orig.getBlockState(lx, ly, lz);
+                if (real.isAir()) continue;
+                out.setBlockState(lx, ly, lz, Visibility.viewState(v, map, r, bx + lx, minY + ly, bz + lz, real), false);
+            }
+            return out;
+        }
 
         int minLine = lines[0];
         if (minLine != BlockReader.UNKNOWN && maxY < minLine) {
-            LevelChunkSection out = filled(v, level, bx, minY, bz, biomesFor(ownBiomes, arr, surfaceBiomes));
+            LevelChunkSection out = voidFill
+                    ? new LevelChunkSection(level.palettedContainerFactory().createForBlockStates(),
+                            biomesFor(ownBiomes, arr, surfaceBiomes))
+                    : filled(v, level, bx, minY, bz, biomesFor(ownBiomes, arr, surfaceBiomes));
             if (arr != null) {
                 for (int idx = 0; idx < 4096; idx++) {
                     if (arr[idx] == 0) continue;
                     int lx = idx & 15, lz = (idx >> 4) & 15, ly = idx >> 8;
                     BlockState real = orig.getBlockState(lx, ly, lz);
+                    if (voidFill && real.isAir()) continue;
                     out.setBlockState(lx, ly, lz, Visibility.viewState(v, map, r, bx + lx, minY + ly, bz + lz, real), false);
                 }
             }
@@ -164,7 +183,7 @@ public final class ChunkObfuscator {
 
         boolean surfaceMixed = minLine != BlockReader.UNKNOWN && minY < lines[1];
         boolean endMixed = v.mode == WorldMode.END && GuardianConfig.get().endProtection;
-        boolean perCell = hidTop != hidBottom || surfaceMixed || endMixed;
+        boolean perCell = hidTop != hidBottom || surfaceMixed || endMixed || voidFill;
         if (orig.hasOnlyAir()) return orig;
         if (!perCell && !orig.maybeHas(BlockRules::isHideable)) return orig;
 
@@ -173,6 +192,7 @@ public final class ChunkObfuscator {
             int lx = idx & 15, lz = (idx >> 4) & 15, ly = idx >> 8;
             BlockState real = orig.getBlockState(lx, ly, lz);
             if (!perCell && !BlockRules.isHideable(real)) continue;
+            if (voidFill && real.isAir()) continue;
             BlockState view = Visibility.viewState(v, map, r, bx + lx, minY + ly, bz + lz, real);
             if (view != real) {
                 if (out == null) out = orig.copy();

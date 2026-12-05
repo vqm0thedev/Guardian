@@ -1,5 +1,6 @@
 package dev.guardian.raycastor.paper.engine;
 
+import dev.guardian.raycastor.paper.GuardianConfig;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -38,7 +39,8 @@ public final class FloodCaster {
      *                so the flood does not walk through it cell by cell. Integer.MAX_VALUE = off (nether, deep, end).
      */
     public record Predict(boolean mining, int shell, int range, double velX, double velY, double velZ, int velTicks,
-                          int undergroundDepth, double closeDist2, int ball, int ext, int extCap, int skyMinY) {
+                          int undergroundDepth, double closeDist2, int ball, int ext, int extCap, int skyMinY,
+                          int baseShell, boolean voidShell) {
         public static final int NO_SKY = Integer.MAX_VALUE;
     }
 
@@ -138,6 +140,23 @@ public final class FloodCaster {
                 eyeX, eyeY, eyeZ, lookX, lookY, lookZ, predict);
     }
 
+    /**
+     * Any crafted / structure block in the first wall layer means this sealed space is a build or an underground
+     * structure (trial chamber, stronghold, mineshaft, ancient city), not a natural cave. Sampled on the wall queue the
+     * flood already built, at most ~256 cells, so it costs almost nothing.
+     */
+    private static boolean shellHasBuilt(BlockReader grid, int[] shellQueue, int shellCount, int s, int bx, int by, int bz) {
+        if (shellCount == 0) return false;
+        int stride = Math.max(1, shellCount / 256);
+        for (int i = 0; i < shellCount; i += stride) {
+            int idx = shellQueue[i];
+            int lx = idx % s, lz = (idx / s) % s, ly = idx / (s * s);
+            BlockState st = grid.get(bx + lx, by + ly, bz + lz);
+            if (BlockRules.isBuilt(st)) return true;
+        }
+        return false;
+    }
+
     /** Walk from the eye along a direction through transparent cells, adding each as a seed, until a wall. */
     private static void walk(BlockReader grid, IntArrayList out, double x, double y, double z,
                              double dx, double dy, double dz, double maxDist) {
@@ -197,6 +216,8 @@ public final class FloodCaster {
         }
 
         int visited = tail;
+        boolean reachedEdge = false;   // passable space reached the cube boundary: the player is in the open
+        boolean capHit = false;        // node cap stopped the flood: unknown, do not treat as sealed
         // open sky: walked by its skin only (the air touching terrain), the rest is never hidden anyway
         final int skyMinY = predict == null ? Predict.NO_SKY : predict.skyMinY;
         final int[] colTop = skyMinY == Predict.NO_SKY ? null : new int[s * s];
@@ -211,6 +232,7 @@ public final class FloodCaster {
             for (int d = 0; d < 6; d++) {
                 int nx = lx + DX[d], ny = ly + DY[d], nz = lz + DZ[d];
                 if (nx < 0 || ny < 0 || nz < 0 || nx >= s || ny >= s || nz >= s) {
+                    reachedEdge = true;
                     if (overflow != null && overflow.size() < 200_000) {
                         overflow.add(net.minecraft.core.BlockPos.asLong(bx + nx, by + ny, bz + nz));
                     }
@@ -231,6 +253,7 @@ public final class FloodCaster {
                 }
                 if (k == 1) {
                     if (visited >= nodeCap) {
+                        capHit = true;
                         // node cap reached inside a giant cave: the extended flood carries on from here
                         if (overflow != null && overflow.size() < 200_000) {
                             overflow.add(net.minecraft.core.BlockPos.asLong(bx + nx, by + ny, bz + nz));
@@ -247,10 +270,20 @@ public final class FloodCaster {
             }
         }
 
+        // A sealed space (the flood never reached open sky or the cube edge) is a base or an underground structure
+        // when its wall contains crafted blocks (plenty of bases, trial chambers, strongholds, mineshafts, ancient
+        // cities) or when the space itself is small (a hand-dug room out of plain stone). A large natural cave keeps
+        // the normal rock shell; only its ores are hidden. Sealed spaces get 3 wall layers, then void.
+        final boolean sealed = forceSolidSeeds && !skyOpened && !reachedEdge && !capHit;
+        final int airCells = visited; // passable cells the flood had to expand
+        final boolean base = sealed && predict != null && predict.voidShell()
+                && (airCells < 3000 || shellHasBuilt(grid, shellQueue, shTail, s, bx, by, bz));
+        final int wallShell = base ? Math.min(shell, predict.baseShell()) : shell;
+
         // phase 2: dig into the walls (solid only); deeper where the player is digging
-        boolean predicting = predict != null && predict.mining && predict.shell > shell;
+        boolean predicting = predict != null && predict.mining && predict.shell > wallShell;
         // (velocity seeds are skipped when velTicks == 0)
-        int maxShell = predicting ? predict.shell : shell;
+        int maxShell = predicting ? predict.shell : wallShell;
         double range2 = predicting ? (double) predict.range * predict.range : 0;
         int shHead = 0;
         while (shHead < shTail) {
@@ -258,7 +291,7 @@ public final class FloodCaster {
             int depth = dist[idx] - 1;
             if (depth >= maxShell) continue;
             int lx = idx % s, lz = (idx / s) % s, ly = idx / s2;
-            if (depth >= shell) {
+            if (depth >= wallShell) {
                 // only inside the dig cone
                 double cx = bx + lx + 0.5 - eyeX, cy = by + ly + 0.5 - eyeY, cz = bz + lz + 0.5 - eyeZ;
                 double d2 = cx * cx + cy * cy + cz * cz;
@@ -281,7 +314,7 @@ public final class FloodCaster {
 
         // a ball around the player is always loaded (mining next to you never shows filler)
         if (forceSolidSeeds && predict != null && predict.ball > 0) {
-            int b = Math.min(predict.ball, radius), b2 = b * b;
+            int b = Math.min(base ? Math.min(predict.ball, wallShell) : predict.ball, radius), b2 = b * b;
             int ex = (int) Math.floor(eyeX) - bx, ey = (int) Math.floor(eyeY) - by, ez = (int) Math.floor(eyeZ) - bz;
             for (int dy = -b; dy <= b; dy++) {
                 for (int dz = -b; dz <= b; dz++) {
@@ -299,6 +332,7 @@ public final class FloodCaster {
         }
 
         RevealMap map = new RevealMap();
+        map.base = base;
         emit(map, grid, queue, tail, dist, s, s2, bx, by, bz);
         emit(map, grid, shellQueue, shTail, dist, s, s2, bx, by, bz);
         if (overflow != null && !overflow.isEmpty()) {

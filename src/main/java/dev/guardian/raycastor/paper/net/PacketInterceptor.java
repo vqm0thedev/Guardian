@@ -24,6 +24,7 @@ import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockEventPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
+import net.minecraft.network.protocol.game.ClientboundChunksBiomesPacket;
 import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
@@ -159,6 +160,9 @@ public final class PacketInterceptor extends ChannelDuplexHandler {
             if (packet instanceof ClientboundLevelChunkWithLightPacket c) v.sentChunks.add(ChunkPos.asLong(c.getX(), c.getZ()));
             return packet;
         }
+        if (packet instanceof ClientboundChunksBiomesPacket b && GuardianConfig.get().seedProtection) {
+            return filterBiomes(v, b);
+        }
         if (packet instanceof ClientboundForgetLevelChunkPacket f) {
             v.sentChunks.remove(f.pos().toLong());
             v.resendPending.remove(f.pos().toLong());
@@ -187,9 +191,36 @@ public final class PacketInterceptor extends ChannelDuplexHandler {
         return filterIn(v, level, BlockReader.live(level), packet);
     }
 
-    private static net.minecraft.network.protocol.game.CommonPlayerSpawnInfo fakeSeed(net.minecraft.network.protocol.game.CommonPlayerSpawnInfo i) {
+    /**
+     * Biome data is a seed-cracking oracle: exact biome layouts let tools recover the world seed. A chunk the player
+     * can actually see keeps its biomes (colours stay correct); every chunk Guardian is hiding loses its biome update.
+     */
+    private static Packet<?> filterBiomes(PlayerView v, ClientboundChunksBiomesPacket packet) {
+        if (!v.active()) return packet;
+        List<ClientboundChunksBiomesPacket.ChunkBiomeData> out = new ArrayList<>(packet.chunkBiomeData().size());
+        boolean changed = false;
+        for (ClientboundChunksBiomesPacket.ChunkBiomeData data : packet.chunkBiomeData()) {
+            if (GuardianManager.chunkKnown(v, data.pos().x, data.pos().z)) {
+                out.add(data);
+            } else {
+                changed = true;
+            }
+        }
+        if (!changed) return packet;
+        return out.isEmpty() ? null : new ClientboundChunksBiomesPacket(out);
+    }
+
+    /** One interceptor = one connection: the rotated hash is stable for the session, fresh on every login. */
+    private final long joinHash = new java.security.SecureRandom().nextLong();
+
+    private long fakeHash() {
+        GuardianConfig cfg = GuardianConfig.get();
+        return cfg.rotateSeedHash ? joinHash : cfg.fakeSeedHash;
+    }
+
+    private net.minecraft.network.protocol.game.CommonPlayerSpawnInfo fakeSeed(net.minecraft.network.protocol.game.CommonPlayerSpawnInfo i) {
         return new net.minecraft.network.protocol.game.CommonPlayerSpawnInfo(i.dimensionType(), i.dimension(),
-                GuardianConfig.get().fakeSeedHash, i.gameType(), i.previousGameType(), i.isDebug(), i.isFlat(),
+                fakeHash(), i.gameType(), i.previousGameType(), i.isDebug(), i.isFlat(),
                 i.lastDeathLocation(), i.portalCooldown(), i.seaLevel());
     }
 

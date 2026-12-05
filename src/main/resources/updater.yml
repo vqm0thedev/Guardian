@@ -1,4 +1,4 @@
 enabled: true
-repository: 'BlacknetSystem/Guardian'
+repository: 'vqm0thedev/Guardian'
 apply-mode: live
 restart-when-empty: false

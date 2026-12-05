@@ -172,8 +172,8 @@ public final class GuardianCore implements GuardianModule {
                     Player t = Bukkit.getPlayerExact(args[2]);
                     var v = t == null ? null : GuardianManager.get(t);
                     if (v == null) { sender.sendMessage("no such player"); return true; }
-                    sender.sendMessage(String.format("stats %s: mode=%s deep=%s above=%s diffs=%d reveals=%d nearRehides=%d aboveFlips=%d resendAll=%d queue=%d",
-                            t.getName(), v.mode, v.deep, v.aboveGround, v.statDiffs, v.statRevealCells, v.statNearRehideCells,
+                    sender.sendMessage(String.format("stats %s: mode=%s deep=%s above=%s base=%s diffs=%d reveals=%d nearRehides=%d aboveFlips=%d resendAll=%d queue=%d",
+                            t.getName(), v.mode, v.deep, v.aboveGround, v.reveal != null && v.reveal.base, v.statDiffs, v.statRevealCells, v.statNearRehideCells,
                             v.statAboveFlips, v.statResendAll, v.updateQueue.size()));
                     if (args.length >= 4 && args[3].equalsIgnoreCase("reset")) {
                         v.statDiffs = v.statRevealCells = v.statNearRehideCells = v.statAboveFlips = v.statResendAll = 0;

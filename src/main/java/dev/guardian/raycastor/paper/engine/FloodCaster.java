@@ -57,12 +57,36 @@ public final class FloodCaster {
         return dx * dx + dy * dy + dz * dz > p.closeDist2;
     }
 
+    /** Marker for "surface top not looked up yet" in the per-column cache (never a real Y). */
+    private static final int SURF_UNSET = Integer.MIN_VALUE + 1;
+
+    /**
+     * {@link #tooDeep} with a per-column cache: the flood asks this for every neighbour of every visited cell, so the
+     * heightmap lookup has to happen once per column, not once per cell.
+     */
+    private static boolean tooDeep(BlockReader grid, Predict p, int[] surfCol, int s, int bx, int bz,
+                                   int lx, int ly, int lz, int wy,
+                                   double eyeX, double eyeY, double eyeZ) {
+        if (p == null || p.undergroundDepth < 0) return false;
+        int wx = bx + lx, wz = bz + lz;
+        double dx = wx + 0.5 - eyeX, dy = wy + 0.5 - eyeY, dz = wz + 0.5 - eyeZ;
+        if (dx * dx + dy * dy + dz * dz <= p.closeDist2) return false;
+        int i = lx + s * lz;
+        int top = surfCol[i];
+        if (top == SURF_UNSET) {
+            top = grid.surfaceTop(wx, wz);
+            surfCol[i] = top;
+        }
+        return top != BlockReader.UNKNOWN && wy < top - p.undergroundDepth;
+    }
+
     /** Per-thread scratch buffers, reused between computations (a radius-64 cube is 2.1M cells). */
     private static final class Buffers {
         byte[] dist = new byte[0];
         byte[] kind = new byte[0];
         int[] queue = new int[0];
         int[] shellQueue = new int[0];
+        int[] surf = new int[0];
 
         void ensure(int total) {
             if (dist.length < total) {
@@ -293,13 +317,24 @@ public final class FloodCaster {
         final int skyMinY = predict == null ? Predict.NO_SKY : predict.skyMinY;
         final int[] colTop = skyMinY == Predict.NO_SKY ? null : new int[s * s];
         if (colTop != null) java.util.Arrays.fill(colTop, Integer.MIN_VALUE);
+        final int[] surfCol;
+        if (predict != null && predict.undergroundDepth >= 0) {
+            int n = s * s;
+            surfCol = buf.surf.length >= n ? buf.surf : (buf.surf = new int[n]);
+            java.util.Arrays.fill(surfCol, 0, n, SURF_UNSET);
+        } else {
+            surfCol = null;
+        }
         boolean skyOpened = false;
         // open cave reaching the edge of the cube: remember where, the extended flood continues from there
         boolean extending = forceSolidSeeds && predict != null && predict.ext > radius;
         it.unimi.dsi.fastutil.longs.LongArrayList overflow = extending ? new it.unimi.dsi.fastutil.longs.LongArrayList() : null;
         while (head < tail) {
             int idx = queue[head++];
-            int lx = idx % s, lz = (idx / s) % s, ly = idx / s2;
+            int ly = idx / s2;
+            int rem = idx - ly * s2;
+            int lz = rem / s;
+            int lx = rem - lz * s;
             for (int d = 0; d < 6; d++) {
                 int nx = lx + DX[d], ny = ly + DY[d], nz = lz + DZ[d];
                 if (nx < 0 || ny < 0 || nz < 0 || nx >= s || ny >= s || nz >= s) {
@@ -311,8 +346,8 @@ public final class FloodCaster {
                 }
                 int n = nx + s * (nz + s * ny);
                 if (dist[n] != 0) continue;
+                if (tooDeep(grid, predict, surfCol, s, bx, bz, nx, ny, nz, by + ny, eyeX, eyeY, eyeZ)) continue;
                 byte k = classify(grid, kind, n, bx + nx, by + ny, bz + nz);
-                if (tooDeep(grid, predict, bx + nx, by + ny, bz + nz, eyeX, eyeY, eyeZ)) continue;
                 if (k == 1 && colTop != null && isSky(grid, colTop, s, bx, bz, nx, nz, by + ny, skyMinY)) {
                     if (!skyOpened) {
                         skyOpened = true;

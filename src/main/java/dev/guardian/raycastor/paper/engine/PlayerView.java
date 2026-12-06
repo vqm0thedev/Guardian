@@ -63,8 +63,10 @@ public final class PlayerView {
     public volatile long blockEpoch;
     /** Underground separation: eyes are less than undergroundDepth below the surface here. */
     public volatile boolean aboveGround;
-    /** Piston sync: server ticks at which visibility must be recomputed synchronously (animation start / end). */
-    public long pistonSyncA = -1, pistonSyncB = -1;
+    /** Piston sync: server tick at which visibility must be recomputed synchronously (animation start). */
+    public long pistonSyncA = -1;
+    /** Last tick this player got a main-thread piston re-check (rate limit for redstone clocks). */
+    public long lastPistonSyncTick = -1;
     /** Throttled block updates waiting to go out, per section key (nearest first). Server thread only. */
     public final java.util.LinkedHashMap<Long, java.util.List<net.minecraft.network.protocol.Packet<?>>> updateQueue = new java.util.LinkedHashMap<>();
     /** Recovery system: rebuild this player's world on the next tick. */

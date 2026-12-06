@@ -351,7 +351,8 @@ public final class GuardianManager {
             if (!v.pendingOpen.isEmpty()) instantReveal(v, level, cfg);
             if (cfg.collisionGuard && player.getGameMode() != GameMode.SPECTATOR) collisionGuard(v, level, cfg, player);
             if (!v.updateQueue.isEmpty()) drainUpdates(v, level, cfg.maxSectionUpdatesPerTick);
-            if (dueForPistonSync(v) && pistonBudget > 0) {
+            // budget first: a due sync that finds no budget must stay pending (it is the only exact re-check)
+            if (pistonBudget > 0 && dueForPistonSync(v)) {
                 pistonBudget--;
                 syncRecompute(v, level, cfg);
             }
@@ -746,36 +747,38 @@ public final class GuardianManager {
 
     /**
      * A piston starts moving. Viewers near it get an exact recompute next tick (the moving blocks count as solid,
-     * so a closing door hides the base as the animation starts) and again when the animation is over (an opening
-     * door reveals immediately). Server-side nothing changes: redstone, sculk and wardens work as usual.
+     * so a closing door hides the base as the animation starts); the async pass that follows catches the finished
+     * animation. Redstone clocks are rate limited per player so a door pulsing every tick cannot flood the main
+     * thread with full-radius recomputes.
      */
     public static void pistonMoved(ServerLevel level, int x, int y, int z) {
         GuardianConfig cfg = GuardianConfig.get();
         if (!cfg.pistonInstantUpdate) return;
         UUID worldId = level.getWorld().getUID();
-        double r = cfg.floodRadius + 4;
+        double r = Math.min(cfg.floodRadius + 4, cfg.pistonInstantRadius);
+        long due = tick + 1;
         for (PlayerView v : VIEWS.values()) {
             if (!v.active() || !worldId.equals(v.worldId) || v.reveal == null) continue;
             double dx = v.lastX - x, dy = v.lastY - y, dz = v.lastZ - z;
             if (dx * dx + dy * dy + dz * dz > r * r) continue;
-            v.pistonSyncA = tick + 1;
-            v.pistonSyncB = tick + 3;
             v.blockEpoch++; // anti-ESP re-checks players behind the door right away
-            v.dirty = true;
+            if (v.lastPistonSyncTick >= 0 && tick - v.lastPistonSyncTick < cfg.pistonSyncMinTicks) {
+                v.dirty = true; // rate limited: the async pass still catches up within recomputeMinTicks
+                continue;
+            }
+            if (v.pistonSyncA < 0 || v.pistonSyncA > due) {
+                v.pistonSyncA = due;
+                v.dirty = true; // the async pass follows the sync and catches the finished animation
+            }
         }
     }
 
     private static boolean dueForPistonSync(PlayerView v) {
-        boolean due = false;
         if (v.pistonSyncA >= 0 && tick >= v.pistonSyncA) {
             v.pistonSyncA = -1;
-            due = true;
+            return true;
         }
-        if (v.pistonSyncB >= 0 && tick >= v.pistonSyncB) {
-            v.pistonSyncB = -1;
-            due = true;
-        }
-        return due;
+        return false;
     }
 
     /** Exact visibility right now on the server thread; any in-flight async result is discarded as stale. */
@@ -795,11 +798,12 @@ public final class GuardianManager {
         v.generation++;      // drop the async flood that was computed before the door moved
         v.inFlight = false;
         v.overlay = null;
-        v.dirty = false;
         v.lastComputeTick = tick;
+        v.lastPistonSyncTick = tick;
         v.reveal = next;
         pistonSyncs++;
         applyDiff(v, level, current, next, diffCandidates(v, current, next, grid, null), true);
+        v.dirty = true; // animation over: the async pass re-checks without blocking this tick
     }
 
     // ------------------------------------------------------------------ future generation (explosives)

@@ -152,8 +152,12 @@ public final class GuardianConfig {
     public int deepFlipDwellTicks = 200;
     /** 10+ blocks under the grass: the surface is not sent at all, only your base + 3 layers around what you see. */
     public boolean undergroundUnloadSurface = true;
-    /** Piston doors / hatches: re-run visibility on the main thread when a piston starts and when it finishes. */
+    /** Piston doors / hatches: exact visibility when a piston starts (main thread) and when the animation ends (async). */
     public boolean pistonInstantUpdate = true;
+    /** A piston further than this from a player only gets the async re-check (distant redstone clocks stay cheap). */
+    public int pistonInstantRadius = 40;
+    /** Minimum ticks between two main-thread piston re-checks for the same player (anti-lag against redstone clocks). */
+    public int pistonSyncMinTicks = 6;
     /** Above ground you can't see, hear or ESP anything deeper than undergroundDepth below the surface (and the reverse for sounds). */
     public boolean undergroundSeparation = true;
 
@@ -556,6 +560,8 @@ public final class GuardianConfig {
         extendedNodeCap = clamp(extendedNodeCap, 10_000, 3_000_000);
         deepFlipDwellTicks = clamp(deepFlipDwellTicks, 20, 6000);
         pistonSyncPerTick = clamp(pistonSyncPerTick, 1, 64);
+        pistonInstantRadius = clamp(pistonInstantRadius, 8, 192);
+        pistonSyncMinTicks = clamp(pistonSyncMinTicks, 1, 100);
         if (solidBlocks == null) solidBlocks = new ArrayList<>();
         explosiveExtraRadius = clamp(explosiveExtraRadius, 0, 8);
         explosiveMaxRadius = clamp(explosiveMaxRadius, 3, 16);

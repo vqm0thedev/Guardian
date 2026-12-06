@@ -41,6 +41,12 @@ public final class GuardianConfig {
     public boolean deepZoneHiding = true;
     /** Overworld: everything deeper than surfaceDepth under the surface / sea floor is disguised (caves, structures, strongholds). */
     public boolean surfaceHiding = true;
+    /**
+     * Open flat terrain (ocean, plains/meadow, desert, beaches): while the player stands in the open there, the real
+     * world is sent. The fake-rock ceiling is normally visible from these surfaces and there is nothing to hide under
+     * a flat horizon; underground (caves, mines) keeps the normal hiding.
+     */
+    public boolean openTerrainBypass = true;
     /** Nether: everything that is not flood-cast visible is not sent. */
     public boolean netherHiding = true;
     /** End: anything a player cannot currently see (island interiors, bases, distant chunks) is hidden. */

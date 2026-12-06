@@ -86,9 +86,10 @@ public final class ChunkObfuscator {
         int cx = chunk.getPos().x, cz = chunk.getPos().z;
         RevealMap map = v.reveal;
         int[] lines = Visibility.chunkSurfaceLines(v, reader, cx, cz);
-        PalettedContainer<Holder<Biome>> surfaceBiomes = surfaceBiomes(reader, src, bottomSection, cx, cz);
+        int surfaceTop = reader.columnTop((cx << 4) + 8, (cz << 4) + 8);
+        PalettedContainer<Holder<Biome>> surfaceBiomes = surfaceBiomes(src, bottomSection, surfaceTop);
         for (int i = 0; i < src.length; i++) {
-            out[i] = buildSection(v, map, level, reader, src[i], cx, bottomSection + i, cz, lines, surfaceBiomes);
+            out[i] = buildSection(v, map, level, reader, src[i], cx, bottomSection + i, cz, lines, surfaceBiomes, surfaceTop);
         }
         var honeypot = v.effective().honeypot;
         if (honeypot != null) {
@@ -112,9 +113,8 @@ public final class ChunkObfuscator {
         return b instanceof PalettedContainer<?> pc ? (PalettedContainer<Holder<Biome>>) pc : null;
     }
 
-    private static PalettedContainer<Holder<Biome>> surfaceBiomes(BlockReader r, LevelChunkSection[] src, int bottomSection, int cx, int cz) {
+    private static PalettedContainer<Holder<Biome>> surfaceBiomes(LevelChunkSection[] src, int bottomSection, int top) {
         if (!GuardianConfig.get().hideCaveBiomes) return null;
-        int top = r.columnTop((cx << 4) + 8, (cz << 4) + 8);
         if (top == BlockReader.UNKNOWN) return null;
         int idx = Math.max(0, Math.min(src.length - 1, (top >> 4) - bottomSection));
         return src[idx] == null ? null : biomes(src[idx]);
@@ -122,10 +122,17 @@ public final class ChunkObfuscator {
 
     private static LevelChunkSection buildSection(PlayerView v, RevealMap map, ServerLevel level, BlockReader r,
                                                   LevelChunkSection orig, int cx, int sy, int cz, int[] lines,
-                                                  PalettedContainer<Holder<Biome>> surfaceBiomes) {
+                                                  PalettedContainer<Holder<Biome>> surfaceBiomes, int surfaceTop) {
         if (orig == null) return null;
         int minY = sy << 4, maxY = minY + 15;
         int bx = cx << 4, bz = cz << 4;
+        boolean openTerrain = v.openTerrain;
+        if (openTerrain) {
+            // real blocks, but below the surface the biome palette stays the surface one: same seed-protection story
+            // as every other path (a client must not read cave/deep-dark biome grids out of the real blocks)
+            if (surfaceBiomes == null || surfaceTop == BlockReader.UNKNOWN || sy >= (surfaceTop >> 4)) return orig;
+            return new LevelChunkSection(orig.getStates().copy(), surfaceBiomes);
+        }
         byte[] arr = map == null ? null : map.section(SectionPos.asLong(cx, sy, cz));
         boolean hidTop = Visibility.isHiddenZone(v, maxY), hidBottom = Visibility.isHiddenZone(v, minY);
         boolean voidFill = Visibility.voidBehindShell(v, map);

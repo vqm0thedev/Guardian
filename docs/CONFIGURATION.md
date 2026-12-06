@@ -29,6 +29,10 @@ In the End, non-natural blocks (planks, bricks, glass, chests, End city blocks) 
 
 `hideAllOres: true` (default) hides every `_ore` block, every raw ore block and ancient debris in every dimension. `lineOfSightOres: true` (default) also requires an ore or container to be in real line of sight from the player's eyes (or the vanilla F5 camera) before it is revealed: an ore three blocks away in a cave the player can reach but has not opened stays disguised as stone, instead of being readable through the wall by an x-ray client. `rotateSeedHash: true` sends a different fake hashed seed on each login, and biome updates are withheld for chunks outside the flood radius.
 
+## Open flat terrain
+
+On an open, flat surface — oceans and their beaches, plains and meadow, desert — there is nothing below the horizon to protect, and the fake rock sent below the surface reads as a stone ceiling with repeating patterns. With `openTerrainBypass: true` (default) a player standing in the open in one of those biomes receives the **real** world instead: no surface hiding, no fake fill, no light masking, while caves, shafts, mines and roofed bases keep the normal protection (the bypass drops as soon as the player's own column is not open above them, or the biome changes). Sections below the surface still carry the surface biome palette, so cave and deep-dark biome grids stay hidden. Set `openTerrainBypass: false` to always apply the normal hiding.
+
 ## Tick performance
 
 Changing visibility settings queues fresh visibility maps on the flood-cast workers. Full chunk refreshes are spread across ticks and players using `resendChunksPerTick` (per player) and `maxResendChunksPerTick` (server-wide). Smart Scheduling reduces the shared budget when MSPT rises. Existing chunks may take a little longer to finish refreshing after a settings change.

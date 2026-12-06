@@ -29,6 +29,7 @@ public final class Visibility {
 
     /** True when this Y is in a zone where only flood-cast-visible blocks exist for the client (sent as air). */
     public static boolean isHiddenZone(PlayerView v, int y) {
+        if (v.openTerrain) return false;
         return switch (v.mode) {
             case FULL_HIDE -> true;
             case SPLIT -> v.deep || (GuardianConfig.get().deepZoneHiding && y < GuardianConfig.get().deepZoneY);
@@ -39,12 +40,12 @@ public final class Visibility {
     /** Inside an enclosed space, everything behind the walls is void instead of fake rock. */
     public static boolean voidBehindShell(PlayerView v, RevealMap map) {
         GuardianConfig cfg = GuardianConfig.get();
-        return cfg.voidBehindShell && map != null && map.base;
+        return !v.openTerrain && cfg.voidBehindShell && map != null && map.base;
     }
 
     /** Overworld: deeper than surfaceDepth under the surface / sea floor. */
     public static boolean isUnderSurface(PlayerView v, BlockReader r, int x, int y, int z) {
-        if (v.mode != WorldMode.SPLIT || v.deep || !GuardianConfig.get().surfaceHiding) return false;
+        if (v.openTerrain || v.mode != WorldMode.SPLIT || v.deep || !GuardianConfig.get().surfaceHiding) return false;
         int line = r.surfaceLine(x, z);
         return line != BlockReader.UNKNOWN && y < line;
     }
@@ -91,6 +92,7 @@ public final class Visibility {
     /** Cell that the client must not know anything about: its view never changes, updates about it are dropped. */
     public static boolean isHiddenCell(PlayerView v, BlockReader r, int x, int y, int z) {
         if (!v.active()) return false;
+        if (v.openTerrain) return false;
         RevealMap m = v.reveal;
         if (m != null && m.depth(x, y, z) >= 0) return false;
         return isHiddenZone(v, y) || isUnderSurface(v, r, x, y, z) || isEndInterior(v, r, x, y, z);
@@ -112,6 +114,7 @@ public final class Visibility {
             BlockState fake = honeypot.get(net.minecraft.core.BlockPos.asLong(x, y, z));
             if (fake != null) return fake;
         }
+        if (v.openTerrain) return real;
         int depth = map == null ? -1 : map.depth(x, y, z);
         GuardianConfig cfg = GuardianConfig.get();
         // inside an enclosed space nothing exists past the wall shell: an x-ray or freecam client sees void.
@@ -179,6 +182,7 @@ public final class Visibility {
      */
     public static boolean isLightSectionHidden(PlayerView v, int chunkX, int sectionY, int chunkZ, int chunkMinLine) {
         if (!v.active() || !GuardianConfig.get().hideLight) return false;
+        if (v.openTerrain) return false;
         RevealMap m = v.reveal;
         if (m != null && m.hasSection(chunkX, sectionY, chunkZ)) return false;
         // inside a base everything past the walls is void: its light would trace the base layout
@@ -194,7 +198,7 @@ public final class Visibility {
 
     /** Lowest / highest surfaceLine across a chunk's 256 columns: {min, max}, UNKNOWN when nothing is known. */
     public static int[] chunkSurfaceLines(PlayerView v, BlockReader r, int cx, int cz) {
-        if (v.mode != WorldMode.SPLIT || v.deep || !GuardianConfig.get().surfaceHiding) {
+        if (v.openTerrain || v.mode != WorldMode.SPLIT || v.deep || !GuardianConfig.get().surfaceHiding) {
             return new int[]{BlockReader.UNKNOWN, BlockReader.UNKNOWN};
         }
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;

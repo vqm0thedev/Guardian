@@ -41,6 +41,7 @@ import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -240,6 +241,7 @@ public final class GuardianManager {
             v.sentChunks.clear();
             v.mode = computeMode(v.player);
             v.deep = false;
+            v.openTerrain = false;
             v.worldId = world;
             v.needsMainReset = true;
         }
@@ -331,6 +333,15 @@ public final class GuardianManager {
                 v.aboveGround = above;
                 v.dirty = true;
                 v.blockEpoch++;
+            }
+            // open flat terrain: no fake rock at all while the player stands in the open there
+            boolean open = cfg.openTerrainBypass && cfg.surfaceHiding && v.mode == WorldMode.SPLIT && !v.deep
+                    && (v.effective() != v ? v.effective().openTerrain : isOpenFlatTerrain(player, level, v.openTerrain));
+            if (open != v.openTerrain) {
+                v.openTerrain = open;
+                v.dirty = true;
+                v.blockEpoch++;
+                scheduleResendAll(v, false); // chunks built under the other rule must be rebuilt
             }
             if (v.inFlight && tick - v.lastComputeTick > 200) {
                 v.inFlight = false;
@@ -741,6 +752,36 @@ public final class GuardianManager {
         if (top == BlockReader.UNKNOWN) return true;
         double line = top - cfg.undergroundDepth;
         return wasAbove ? eyeY >= line - hyst : eyeY >= line + hyst;
+    }
+
+    /**
+     * Biomes with an open flat surface: oceans, flat grass and desert (plus their beaches). The fake-rock ceiling is
+     * visible from those surfaces and there is nothing to hide under a flat horizon, so these players get real blocks.
+     */
+    private static final Set<String> OPEN_TERRAIN_BIOMES = Set.of(
+            "ocean", "deep_ocean", "warm_ocean", "lukewarm_ocean", "deep_lukewarm_ocean",
+            "cold_ocean", "deep_cold_ocean", "frozen_ocean", "deep_frozen_ocean",
+            "plains", "sunflower_plains", "snowy_plains", "meadow",
+            "desert", "beach", "snowy_beach");
+
+    /**
+     * Standing in the open on flat terrain: the biome is one of OPEN_TERRAIN_BIOMES and the eyes are above the ground
+     * of the player's own column. surfaceTop is the first free block over whatever is highest in that column, so a
+     * cave, a shaft or a roofed base drops the flag automatically; standing on the ground puts the eye ~1.6 above it.
+     * `wasOpen` gives the rule hysteresis: every toggle rebuilds every chunk this client has, so a jump at the
+     * boundary must not flip it.
+     */
+    static boolean isOpenFlatTerrain(Player player, ServerLevel level, boolean wasOpen) {
+        if (player.getGameMode() == GameMode.SPECTATOR) return false;
+        int bx = player.getLocation().getBlockX();
+        int by = Math.max(level.getMinY(), Math.min(level.getMaxY(), player.getLocation().getBlockY()));
+        int bz = player.getLocation().getBlockZ();
+        String biome = player.getWorld().getBiome(bx, by, bz).getKey().getKey();
+        if (!OPEN_TERRAIN_BIOMES.contains(biome)) return false;
+        int top = BlockReader.live(level).surfaceTop(bx, bz);
+        if (top == BlockReader.UNKNOWN) return false;
+        double eye = player.getEyeLocation().getY();
+        return wasOpen ? eye >= top - 0.5 : eye >= top + 1.0;
     }
 
     // ------------------------------------------------------------------ piston doors

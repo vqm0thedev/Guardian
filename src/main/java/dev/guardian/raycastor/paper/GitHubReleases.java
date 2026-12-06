@@ -27,9 +27,10 @@ final class GitHubReleases {
     private static final int MAX_ASSET_BYTES = 32 * 1024 * 1024;
     private static final Set<String> ASSET_HOSTS = Set.of("release-assets.githubusercontent.com",
             "objects.githubusercontent.com", "github-releases.githubusercontent.com");
+    private static final String API_HOST = "api.github.com";
 
     private final String api;
-    private final String token;
+    private String token;
     private Instant retryAt = Instant.EPOCH;
 
     GitHubReleases(String repository, String token) {
@@ -39,24 +40,38 @@ final class GitHubReleases {
 
     Latest latest(String etag, Version installed) throws IOException {
         if (Instant.now().isBefore(retryAt)) return null;
-        HttpURLConnection connection = open(URI.create(api + "latest"), "application/vnd.github+json", true);
-        try {
-            if (etag != null) connection.setRequestProperty("If-None-Match", etag);
-            int status = responseCode(connection);
-            if (status == 304) return null;
-            requireSuccess(connection, status);
-            try (InputStream input = connection.getInputStream()) {
-                byte[] body = input.readNBytes(MAX_RELEASE_BYTES + 1);
-                if (body.length > MAX_RELEASE_BYTES) throw new IOException("GitHub release metadata is too large");
-                JsonObject release = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
-                return new Latest(connection.getHeaderField("ETag"), select(release, installed));
-            } catch (JsonParseException | IllegalStateException | NullPointerException | UnsupportedOperationException
-                     | NumberFormatException exception) {
-                throw new IOException("GitHub returned invalid release metadata");
+        URI uri = URI.create(api + "latest");
+        for (int attempt = 0; attempt < 6; attempt++) {
+            HttpURLConnection connection = open(uri, "application/vnd.github+json", true);
+            try {
+                if (etag != null) connection.setRequestProperty("If-None-Match", etag);
+                int status = responseCode(connection);
+                if (status == 304) return null;
+                if (isRedirect(status)) {
+                    // api.github.com answers 301 for a renamed repository; follow it (same host only)
+                    uri = apiRedirect(connection.getHeaderField("Location"));
+                    continue;
+                }
+                if (status == 401 && hasToken()) {
+                    // a stale or revoked token must not brick updates: retry anonymously
+                    rejectToken();
+                    continue;
+                }
+                requireSuccess(connection, status);
+                try (InputStream input = connection.getInputStream()) {
+                    byte[] body = input.readNBytes(MAX_RELEASE_BYTES + 1);
+                    if (body.length > MAX_RELEASE_BYTES) throw new IOException("GitHub release metadata is too large");
+                    JsonObject release = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
+                    return new Latest(connection.getHeaderField("ETag"), select(release, installed));
+                } catch (JsonParseException | IllegalStateException | NullPointerException | UnsupportedOperationException
+                         | NumberFormatException exception) {
+                    throw new IOException("GitHub returned invalid release metadata");
+                }
+            } finally {
+                connection.disconnect();
             }
-        } finally {
-            connection.disconnect();
         }
+        throw new IOException("Too many GitHub release API redirects");
     }
 
     static Asset select(JsonObject release, Version installed) throws IOException {
@@ -83,12 +98,19 @@ final class GitHubReleases {
 
     void download(Asset asset, Path destination) throws IOException {
         URI uri = URI.create(api + "assets/" + asset.id());
-        for (int redirects = 0; redirects <= 3; redirects++) {
-            HttpURLConnection connection = open(uri, "application/octet-stream", redirects == 0);
+        for (int redirects = 0; redirects <= 4; redirects++) {
+            HttpURLConnection connection = open(uri, "application/octet-stream", redirects == 0 || isApi(uri));
             try {
                 int status = responseCode(connection);
-                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                    uri = assetRedirect(connection.getHeaderField("Location"));
+                if (isRedirect(status)) {
+                    String location = connection.getHeaderField("Location");
+                    URI redirect = URI.create(location == null ? "" : location);
+                    uri = API_HOST.equals(redirect.getHost()) ? apiRedirect(location) : assetRedirect(location);
+                    continue;
+                }
+                if (status == 401 && hasToken()) {
+                    rejectToken();
+                    uri = URI.create(api + "assets/" + asset.id());
                     continue;
                 }
                 requireSuccess(connection, status);
@@ -115,6 +137,38 @@ final class GitHubReleases {
             throw new IOException("Refusing a redirect outside GitHub's release asset hosts");
         }
         return redirect;
+    }
+
+    /** The API redirects a renamed repository to /repositories/&lt;id&gt;/...; only api.github.com itself is trusted. */
+    static URI apiRedirect(String location) throws IOException {
+        URI redirect;
+        try {
+            redirect = URI.create(location == null ? "" : location);
+        } catch (IllegalArgumentException exception) {
+            throw new IOException("Invalid GitHub API redirect");
+        }
+        if (!"https".equals(redirect.getScheme()) || !API_HOST.equals(redirect.getHost())
+                || redirect.getUserInfo() != null || (redirect.getPort() != -1 && redirect.getPort() != 443)) {
+            throw new IOException("Refusing a redirect outside the GitHub API");
+        }
+        return redirect;
+    }
+
+    private static boolean isRedirect(int status) {
+        return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    }
+
+    private static boolean isApi(URI uri) {
+        return API_HOST.equals(uri.getHost());
+    }
+
+    private boolean hasToken() {
+        return token != null && !token.isBlank();
+    }
+
+    private void rejectToken() {
+        token = null;
+        GuardianPlugin.LOGGER.warn("GitHub rejected GUARDIAN_GITHUB_TOKEN; continuing without it");
     }
 
     static void copyVerified(InputStream input, Asset asset, Path destination) throws IOException {

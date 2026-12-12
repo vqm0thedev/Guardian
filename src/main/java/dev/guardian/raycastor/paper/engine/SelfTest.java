@@ -346,7 +346,7 @@ public final class SelfTest {
         return new FloodCaster.Predict(false, cfg.predictShellDepth, cfg.predictRange, 0, 0, 0, 0,
                 v.aboveGround ? cfg.undergroundDepth : -1, cfg.undergroundCloseDistance * cfg.undergroundCloseDistance,
                 cfg.playerRevealRadius, cfg.extendedFloodRadius, cfg.extendedNodeCap, skyMinY,
-                cfg.baseShellDepth, false, cfg.lineOfSightOres); // sky-skip equivalence measured without the void shell
+                false, cfg.lineOfSightOres); // sky-skip equivalence measured without the void shell
     }
 
     // ------------------------------------------------------------------ checks
@@ -375,8 +375,7 @@ public final class SelfTest {
                         }
                     } else if (rs.isAir() && line != BlockReader.UNKNOWN && y < line - 2 && v.mode == WorldMode.SPLIT) {
                         out[3]++;
-                        // void mode sends air on purpose past the wall shell: not something the client can mine
-                        if (!GuardianConfig.get().voidBehindShell && cs.isAir() && !revealed) out[4]++;
+                        if (GuardianConfig.get().hiddenZoneSolid && cs.isAir() && !revealed) out[4]++;
                     }
                 }
             }

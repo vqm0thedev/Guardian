@@ -17,10 +17,7 @@ public final class RevealMap {
     public double originX, originY, originZ;
     /** Look vector at compute time (F5 camera seeds depend on it). */
     public double lookX, lookY, lookZ;
-    /**
-     * True when the player's eyes are inside a player build (a base, a house): enough crafted blocks or block
-     * entities around the eye. Everything behind the wall shell is then sent as void instead of fake rock.
-     */
+    /** This flood reached an enclosed space. Unseen cells use solid base masking. */
     public boolean base;
 
     public static int localIndex(int x, int y, int z) {

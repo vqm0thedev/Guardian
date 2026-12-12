@@ -23,7 +23,7 @@ Public releases do not require credentials. For a private repository (or additio
 
 ## Base shells and the End
 
-Inside a sealed space whose wall is player-made (or a small hand-dug room), Guardian sends 3 real wall layers and then void: x-ray and freecam clients get nothing behind the walls, while the server keeps every real block so farms, redstone and mobs keep working. The same shell covers trial chambers, strongholds, ancient cities, mineshafts and similar sealed structures. Set `voidBehindShell: false` to go back to fake rock, and `baseShellDepth` to change the wall layers.
+Inside a sealed player-built space or small hand-dug room, Guardian sends the reachable interior and one layer of exposed wall faces. Synthetic rock fills the area behind those faces in the client view. The server keeps the real blocks, so farms, redstone and mobs keep working. The same rule can apply to sealed structures such as trial chambers and strongholds. Set `sealedBaseProtection: false` to use the normal terrain hiding rules. This setting replaces `voidBehindShell` and `baseShellDepth`.
 
 In the End, non-natural blocks (planks, bricks, glass, chests, End city blocks) are only sent where the flood-cast reveals them. A base on a distant island or under the island surface stays real on the server and is void for a player who is far away. Natural end stone, obsidian and bedrock are always sent so the dimension still looks like the End. `endUnloadUnseen: false` restores solid end stone instead of void, and `endProtection: false` disables End hiding entirely.
 
@@ -31,7 +31,7 @@ In the End, non-natural blocks (planks, bricks, glass, chests, End city blocks) 
 
 ## Open flat terrain
 
-On an open, flat surface — oceans and their beaches, plains and meadow, desert — there is nothing below the horizon to protect, and the fake rock sent below the surface reads as a stone ceiling with repeating patterns. With `openTerrainBypass: true` (default) a player standing in the open in one of those biomes receives the **real** world instead: no surface hiding, no fake fill, no light masking, while caves, shafts, mines and roofed bases keep the normal protection (the bypass drops as soon as the player's own column is not open above them, or the biome changes). Sections below the surface still carry the surface biome palette, so cave and deep-dark biome grids stay hidden. Set `openTerrainBypass: false` to always apply the normal hiding.
+Guardian applies the normal terrain hiding rules on plains, beaches, deserts and oceans. The `openTerrainBypass` setting was removed in 1.2.0. Guardian rebuilds chunk heightmaps from the blocks it sends to the client.
 
 ## Tick performance
 

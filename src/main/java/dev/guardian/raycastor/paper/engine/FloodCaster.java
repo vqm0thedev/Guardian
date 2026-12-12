@@ -40,7 +40,7 @@ public final class FloodCaster {
      */
     public record Predict(boolean mining, int shell, int range, double velX, double velY, double velZ, int velTicks,
                           int undergroundDepth, double closeDist2, int ball, int ext, int extCap, int skyMinY,
-                          int baseShell, boolean voidShell, boolean losGate) {
+                          boolean solidBase, boolean losGate) {
         public static final int NO_SKY = Integer.MAX_VALUE;
     }
 
@@ -390,15 +390,15 @@ public final class FloodCaster {
         // A sealed space (the flood never reached open sky or the cube edge) is a base or an underground structure
         // when its wall contains crafted blocks (plenty of bases, trial chambers, strongholds, mineshafts, ancient
         // cities) or when the space itself is small (a hand-dug room out of plain stone). A large natural cave keeps
-        // the normal rock shell; only its ores are hidden. Sealed spaces get 3 wall layers, then void.
+        // the normal rock shell; only its ores are hidden. Sealed spaces keep visible faces and use synthetic rock behind them.
         final boolean sealed = forceSolidSeeds && !skyOpened && !reachedEdge && !capHit;
         final int airCells = visited; // passable cells the flood had to expand
-        final boolean base = sealed && predict != null && predict.voidShell()
+        final boolean base = sealed && predict != null && predict.solidBase()
                 && (airCells < 3000 || shellHasBuilt(grid, shellQueue, shTail, s, bx, by, bz));
-        final int wallShell = base ? Math.min(shell, predict.baseShell()) : shell;
+        final int wallShell = base ? 1 : shell;
 
         // phase 2: dig into the walls (solid only); deeper where the player is digging
-        boolean predicting = predict != null && predict.mining && predict.shell > wallShell;
+        boolean predicting = !base && predict != null && predict.mining && predict.shell > wallShell;
         // (velocity seeds are skipped when velTicks == 0)
         int maxShell = predicting ? predict.shell : wallShell;
         double range2 = predicting ? (double) predict.range * predict.range : 0;
@@ -430,8 +430,8 @@ public final class FloodCaster {
         }
 
         // a ball around the player is always loaded (mining next to you never shows filler)
-        if (forceSolidSeeds && predict != null && predict.ball > 0) {
-            int b = Math.min(base ? Math.min(predict.ball, wallShell) : predict.ball, radius), b2 = b * b;
+        if (!base && forceSolidSeeds && predict != null && predict.ball > 0) {
+            int b = Math.min(predict.ball, radius), b2 = b * b;
             int ex = (int) Math.floor(eyeX) - bx, ey = (int) Math.floor(eyeY) - by, ez = (int) Math.floor(eyeZ) - bz;
             for (int dy = -b; dy <= b; dy++) {
                 for (int dz = -b; dz <= b; dz++) {

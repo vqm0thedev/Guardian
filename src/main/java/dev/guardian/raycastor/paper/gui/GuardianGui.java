@@ -66,8 +66,8 @@ public final class GuardianGui implements Listener {
                             c -> c.endProtection, c -> c.endProtection = !c.endProtection),
                     new Toggle(Material.END_PORTAL_FRAME, "End Unload Unseen", "End bases, cities and containers\nfar from you are void (server only)", true,
                             c -> c.endUnloadUnseen, c -> c.endUnloadUnseen = !c.endUnloadUnseen),
-                    new Toggle(Material.BLACK_STAINED_GLASS, "Void Behind Walls", "Inside a base, past the 3-layer wall shell\nis void: nothing to x-ray", true,
-                            c -> c.voidBehindShell, c -> c.voidBehindShell = !c.voidBehindShell),
+                    new Toggle(Material.DEEPSLATE, "Solid Base Shell", "Fills space behind the visible walls\nwith solid rock", true,
+                            c -> c.sealedBaseProtection, c -> c.sealedBaseProtection = !c.sealedBaseProtection),
                     new Toggle(Material.COBBLED_DEEPSLATE, "Solid Unloaded Zone", "Hidden places are rock, not air:\nno sky through caves, no light patches", true,
                             c -> c.hiddenZoneSolid, c -> c.hiddenZoneSolid = !c.hiddenZoneSolid),
                     new Toggle(Material.GRANITE, "Natural Fake Rock", "Fake rock has granite, diorite, andesite,\ndirt, gravel & tuff blobs like real terrain", true,
@@ -330,7 +330,7 @@ public final class GuardianGui implements Listener {
                 .append(Component.text(" (" + LoadGovernor.describe() + ")", NamedTextColor.DARK_GRAY))));
         info.add(line("Flood radius", value(LoadGovernor.floodRadius() + " / " + cfg.floodRadius)));
         info.add(line("Last flood", value(String.format("%.2f ms", GuardianManager.lastComputeNanos / 1_000_000.0))));
-        info.add(line("Threads", value(cfg.workerThreads + " flood + " + Parallel.threads() + " parallel")));
+        info.add(line("Threads", value(cfg.floodWorkers() + " flood + " + Parallel.threads() + " parallel")));
         info.add(Component.empty());
         info.add(line("Flood-casts", value(String.valueOf(GuardianManager.computeCount))));
         info.add(line("Instant reveals", value(String.valueOf(GuardianManager.instantPatches))));

@@ -64,7 +64,6 @@ public final class PlayerView {
     /** Underground separation: eyes are less than undergroundDepth below the surface here. */
     public volatile boolean aboveGround;
     /** Open flat terrain (ocean/plains/desert) above the surface: this client gets the real world, no hiding. */
-    public volatile boolean openTerrain;
     /** Piston sync: server tick at which visibility must be recomputed synchronously (animation start). */
     public long pistonSyncA = -1;
     /** Last tick this player got a main-thread piston re-check (rate limit for redstone clocks). */
@@ -141,7 +140,6 @@ public final class PlayerView {
         overlay = null;
         inFlight = false;
         dirty = true;
-        openTerrain = false;
         pendingOpen.clear();
         resendQueue.clear();
         resendPending.clear();

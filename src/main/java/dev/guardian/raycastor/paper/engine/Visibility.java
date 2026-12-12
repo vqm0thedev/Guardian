@@ -5,21 +5,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.core.BlockPos;
 
-/**
- * The single source of truth for "what does this player's client get to see at x,y,z".
- * Chunk packets, block updates, diffs, block entities, sounds and light all go through here,
- * so there is never a second code path that could leak.
- *
- * <p>Rules, in order:
- * <ol>
- *   <li>Revealed by the flood-cast (visible space + 3 wall layers): real block.</li>
- *   <li>Hidden zone (overworld below Y 0, everything when deep, the whole nether): air ("unloaded").</li>
- *   <li>Overworld surface: deeper than 5 layers under the surface / sea floor: stone or deepslate
- *       (caves, strongholds, mineshafts, ancient cities never half-show).</li>
- *   <li>End: inside an island (not touching open void air): end stone.</li>
- *   <li>Ores / containers / amethyst not exposed: stone / deepslate / netherrack / end stone.</li>
- * </ol>
- */
+/** Defines the client-visible state used by chunk packets, live updates and visibility diffs. */
 public final class Visibility {
     private Visibility() {}
 
@@ -29,7 +15,6 @@ public final class Visibility {
 
     /** True when this Y is in a zone where only flood-cast-visible blocks exist for the client (sent as air). */
     public static boolean isHiddenZone(PlayerView v, int y) {
-        if (v.openTerrain) return false;
         return switch (v.mode) {
             case FULL_HIDE -> true;
             case SPLIT -> v.deep || (GuardianConfig.get().deepZoneHiding && y < GuardianConfig.get().deepZoneY);
@@ -37,15 +22,17 @@ public final class Visibility {
         };
     }
 
-    /** Inside an enclosed space, everything behind the walls is void instead of fake rock. */
-    public static boolean voidBehindShell(PlayerView v, RevealMap map) {
-        GuardianConfig cfg = GuardianConfig.get();
-        return !v.openTerrain && cfg.voidBehindShell && map != null && map.base;
+    static boolean sealedBase(RevealMap map) {
+        return map != null && map.base;
+    }
+
+    static boolean visibleBaseCell(int depth) {
+        return depth == 0 || depth == 1;
     }
 
     /** Overworld: deeper than surfaceDepth under the surface / sea floor. */
     public static boolean isUnderSurface(PlayerView v, BlockReader r, int x, int y, int z) {
-        if (v.openTerrain || v.mode != WorldMode.SPLIT || v.deep || !GuardianConfig.get().surfaceHiding) return false;
+        if (v.mode != WorldMode.SPLIT || v.deep || !GuardianConfig.get().surfaceHiding) return false;
         int line = r.surfaceLine(x, z);
         return line != BlockReader.UNKNOWN && y < line;
     }
@@ -92,9 +79,10 @@ public final class Visibility {
     /** Cell that the client must not know anything about: its view never changes, updates about it are dropped. */
     public static boolean isHiddenCell(PlayerView v, BlockReader r, int x, int y, int z) {
         if (!v.active()) return false;
-        if (v.openTerrain) return false;
         RevealMap m = v.reveal;
-        if (m != null && m.depth(x, y, z) >= 0) return false;
+        int depth = m == null ? -1 : m.depth(x, y, z);
+        if (sealedBase(m)) return !visibleBaseCell(depth);
+        if (depth >= 0) return false;
         return isHiddenZone(v, y) || isUnderSurface(v, r, x, y, z) || isEndInterior(v, r, x, y, z);
     }
 
@@ -110,28 +98,27 @@ public final class Visibility {
     public static BlockState viewState(PlayerView v, RevealMap map, BlockReader r, int x, int y, int z, BlockState real) {
         if (!v.active()) return real;
         var honeypot = v.effective().honeypot;
-        if (honeypot != null) {
+        if (honeypot != null && !sealedBase(map)) {
             BlockState fake = honeypot.get(net.minecraft.core.BlockPos.asLong(x, y, z));
             if (fake != null) return fake;
         }
-        if (v.openTerrain) return real;
         int depth = map == null ? -1 : map.depth(x, y, z);
+        return viewStateAtDepth(v, map, r, x, y, z, real, depth);
+    }
+
+    static BlockState viewStateAtDepth(PlayerView v, RevealMap map, BlockReader r, int x, int y, int z,
+                                       BlockState real, int depth) {
         GuardianConfig cfg = GuardianConfig.get();
-        // inside an enclosed space nothing exists past the wall shell: an x-ray or freecam client sees void.
-        // A cell next to revealed space is the wall the player is looking at (or just placed): always real.
-        BlockState hidden = voidBehindShell(v, map) && !touchesVisibleAir(map, x, y, z) ? BlockRules.AIR : null;
+        if (sealedBase(map)) {
+            return visibleBaseCell(depth) ? real : BlockRules.solidFiller(v.mode, y);
+        }
         if (depth >= 0) {
-            // visible, but containers/spawners deeper in the wall than blockEntityShellDepth stay disguised
-            // ores / containers inside the revealed wall shell stay disguised until they touch visible space:
-            // the shell exists so mining never shows void, not so x-ray can read 5 layers into every wall.
-            // Breaking the block in front exposes them in the same tick (instant reveal).
             if (depth > 0 && BlockRules.isHideable(real)
                     && depth > (real.hasBlockEntity() ? cfg.blockEntityShellDepth : cfg.oreShellDepth)) {
-                return hidden != null ? hidden : BlockRules.solidFiller(v.mode, x, y, z);
+                return BlockRules.solidFiller(v.mode, x, y, z);
             }
             return real;
         }
-        if (hidden != null) return hidden;
         if (isHiddenZone(v, y)) return cfg.hiddenZoneSolid ? BlockRules.solidFiller(v.mode, x, y, z) : BlockRules.AIR;
         if (isUnderSurface(v, r, x, y, z)) return BlockRules.solidFiller(v.mode, x, y, z);
         // End: island interiors, End cities and bases are void, never solid end stone (see the terraces it caused)
@@ -180,13 +167,10 @@ public final class Visibility {
      * Light section is entirely made of cells the client knows nothing about (or that are disguised as solid rock).
      * @param chunkMinLine lowest surfaceLine over the chunk's columns, or UNKNOWN
      */
-    public static boolean isLightSectionHidden(PlayerView v, int chunkX, int sectionY, int chunkZ, int chunkMinLine) {
+    public static boolean isLightSectionHidden(PlayerView v, RevealMap m, int chunkX, int sectionY, int chunkZ, int chunkMinLine) {
         if (!v.active() || !GuardianConfig.get().hideLight) return false;
-        if (v.openTerrain) return false;
-        RevealMap m = v.reveal;
         if (m != null && m.hasSection(chunkX, sectionY, chunkZ)) return false;
-        // inside a base everything past the walls is void: its light would trace the base layout
-        if (voidBehindShell(v, m)) return true;
+        if (sealedBase(m)) return true;
         // End: a section the flood never reached can hide a base / End city. Its light (lamps, glowstone) would trace
         // the layout even when the blocks themselves are withheld.
         if (v.mode == WorldMode.END && GuardianConfig.get().endProtection) return true;
@@ -198,7 +182,7 @@ public final class Visibility {
 
     /** Lowest / highest surfaceLine across a chunk's 256 columns: {min, max}, UNKNOWN when nothing is known. */
     public static int[] chunkSurfaceLines(PlayerView v, BlockReader r, int cx, int cz) {
-        if (v.openTerrain || v.mode != WorldMode.SPLIT || v.deep || !GuardianConfig.get().surfaceHiding) {
+        if (v.mode != WorldMode.SPLIT || v.deep || !GuardianConfig.get().surfaceHiding) {
             return new int[]{BlockReader.UNKNOWN, BlockReader.UNKNOWN};
         }
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;

@@ -160,7 +160,7 @@ public final class PacketInterceptor extends ChannelDuplexHandler {
             if (packet instanceof ClientboundLevelChunkWithLightPacket c) v.sentChunks.add(ChunkPos.asLong(c.getX(), c.getZ()));
             return packet;
         }
-        if (packet instanceof ClientboundChunksBiomesPacket b && GuardianConfig.get().seedProtection) {
+        if (packet instanceof ClientboundChunksBiomesPacket b && (GuardianConfig.get().hideCaveBiomes || GuardianConfig.get().seedProtection)) {
             return filterBiomes(v, b);
         }
         if (packet instanceof ClientboundForgetLevelChunkPacket f) {
@@ -197,6 +197,7 @@ public final class PacketInterceptor extends ChannelDuplexHandler {
      */
     private static Packet<?> filterBiomes(PlayerView v, ClientboundChunksBiomesPacket packet) {
         if (!v.active()) return packet;
+        if (GuardianConfig.get().hideCaveBiomes) return null;
         List<ClientboundChunksBiomesPacket.ChunkBiomeData> out = new ArrayList<>(packet.chunkBiomeData().size());
         boolean changed = false;
         for (ClientboundChunksBiomesPacket.ChunkBiomeData data : packet.chunkBiomeData()) {
@@ -271,7 +272,7 @@ public final class PacketInterceptor extends ChannelDuplexHandler {
             List<Packet<? super ClientGamePacketListener>> out = new ArrayList<>();
             boolean changed = false;
             for (Packet<? super ClientGamePacketListener> sub : bundle.subPackets()) {
-                Packet<?> f = filterIn(v, level, r, sub);
+                Packet<?> f = filter(sub);
                 if (f != sub) changed = true;
                 if (f != null) out.add((Packet<? super ClientGamePacketListener>) f);
             }

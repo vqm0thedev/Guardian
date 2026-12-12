@@ -28,7 +28,7 @@ public final class GuardianConfig {
 
     private static String currentPluginVersion = "dev";
     private static boolean loadedOnce;
-    private static final int CURRENT_VERSION = 11;
+    private static final int CURRENT_VERSION = 12;
 
     /** Bumped when defaults change; older files get the new defaults for the changed fields. */
     public int configVersion = 1;
@@ -41,12 +41,6 @@ public final class GuardianConfig {
     public boolean deepZoneHiding = true;
     /** Overworld: everything deeper than surfaceDepth under the surface / sea floor is disguised (caves, structures, strongholds). */
     public boolean surfaceHiding = true;
-    /**
-     * Open flat terrain (ocean, plains/meadow, desert, beaches): while the player stands in the open there, the real
-     * world is sent. The fake-rock ceiling is normally visible from these surfaces and there is nothing to hide under
-     * a flat horizon; underground (caves, mines) keeps the normal hiding.
-     */
-    public boolean openTerrainBypass = true;
     /** Nether: everything that is not flood-cast visible is not sent. */
     public boolean netherHiding = true;
     /** End: anything a player cannot currently see (island interiors, bases, distant chunks) is hidden. */
@@ -56,14 +50,8 @@ public final class GuardianConfig {
      * server (farms keep running); the client gets void until the player is close enough to see it.
      */
     public boolean endUnloadUnseen = true;
-    /**
-     * Inside an enclosed space (a base, a trial chamber, a stronghold, a covered cave), cells past the 3-layer wall
-     * shell are sent as void instead of fake rock: an x-ray or freecam client sees nothing behind the walls.
-     * Open-sky views keep the natural rock fill.
-     */
-    public boolean voidBehindShell = true;
-    /** Wall layers kept real around an enclosed base before everything becomes void. */
-    public int baseShellDepth = 3;
+    /** Replace the volume behind exposed walls of sealed spaces with solid rock. */
+    public boolean sealedBaseProtection = true;
     /** Ores / containers / spawners are disguised unless visible. */
     public boolean hideOres = true;
     /** Hide every ore in the game (any block id ending in `_ore`, raw ore blocks, ancient debris), not just the listed tags. */
@@ -233,8 +221,12 @@ public final class GuardianConfig {
     public double recomputeDistance = 3.0;
     /** Minimum ticks between two full recomputes for one player (instant local patches are not limited). */
     public int recomputeMinTicks = 2;
-    /** Worker threads used for flood-casting. */
-    public int workerThreads = 2;
+    /** Worker threads for player flood casts. Zero selects a count based on the CPU. */
+    public int workerThreads = 0;
+
+    public int floodWorkers() {
+        return workerThreads > 0 ? workerThreads : Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 1, 4);
+    }
     /** Threads for work the server thread waits on (chunk batches, anti-ESP raycasts). 0 = half the CPU cores. */
     public int parallelThreads = 0;
     /** Max chunk re-sends per player per tick when a zone flips (surface <-> deep). */
@@ -488,8 +480,6 @@ public final class GuardianConfig {
             lineOfSightOres = true;
         }
         if (configVersion < 10) {
-            // v10: End islands are unloaded (not filled with end stone); enclosed bases see void behind the walls
-            voidBehindShell = true;
             endUnloadUnseen = true;
         }
         if (configVersion < 8) {
@@ -524,7 +514,7 @@ public final class GuardianConfig {
         blockEntityShellDepth = clamp(blockEntityShellDepth, 1, shellDepth);
         oreShellDepth = clamp(oreShellDepth, 1, shellDepth);
         recomputeMinTicks = clamp(recomputeMinTicks, 1, 40);
-        workerThreads = clamp(workerThreads, 1, 16);
+        workerThreads = clamp(workerThreads, 0, 16);
         parallelThreads = clamp(parallelThreads, 0, 64);
         resendChunksPerTick = clamp(resendChunksPerTick, 1, 128);
         maxResendChunksPerTick = clamp(maxResendChunksPerTick, 1, 128);
@@ -534,7 +524,6 @@ public final class GuardianConfig {
         stuckTicks = clamp(stuckTicks, 2, 40);
         rehideDistance = Math.max(-1, rehideDistance);
         predictShellDepth = clamp(predictShellDepth, shellDepth, 12);
-        baseShellDepth = clamp(baseShellDepth, 1, shellDepth);
         predictRange = clamp(predictRange, 2, 24);
         predictVelocityTicks = clamp(predictVelocityTicks, 0, 40);
         maxSchedulesPerTick = clamp(maxSchedulesPerTick, 1, 200);

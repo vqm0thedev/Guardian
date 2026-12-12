@@ -215,7 +215,7 @@ public final class GuardianCore implements GuardianModule {
                 sender.sendMessage(Component.text(String.format("[Guardian] core=%s enabled=%s floodcasts=%d instant=%d last=%.2fms mspt=%.1f (%s) threads=%d+%d",
                         plugin.coreVersion(), GuardianConfig.get().enabled, GuardianManager.computeCount, GuardianManager.instantPatches,
                         GuardianManager.lastComputeNanos / 1_000_000.0, LoadGovernor.mspt(), LoadGovernor.describe(),
-                        GuardianConfig.get().workerThreads, Parallel.threads()), NamedTextColor.AQUA));
+                        GuardianConfig.get().floodWorkers(), Parallel.threads()), NamedTextColor.AQUA));
                 if (sender instanceof Player p) {
                     PlayerView v = GuardianManager.get(p);
                     if (v != null) {

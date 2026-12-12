@@ -74,7 +74,7 @@ public final class GuardianManager {
     public static void start() {
         stop();
         AtomicInteger n = new AtomicInteger();
-        workers = (ThreadPoolExecutor) Executors.newFixedThreadPool(GuardianConfig.get().workerThreads, r -> {
+        workers = (ThreadPoolExecutor) Executors.newFixedThreadPool(GuardianConfig.get().floodWorkers(), r -> {
             Thread t = new Thread(r, "Guardian-Raycastor-" + n.incrementAndGet());
             t.setDaemon(true);
             t.setPriority(Thread.NORM_PRIORITY - 1);
@@ -241,7 +241,6 @@ public final class GuardianManager {
             v.sentChunks.clear();
             v.mode = computeMode(v.player);
             v.deep = false;
-            v.openTerrain = false;
             v.worldId = world;
             v.needsMainReset = true;
         }
@@ -334,15 +333,6 @@ public final class GuardianManager {
                 v.dirty = true;
                 v.blockEpoch++;
             }
-            // open flat terrain: no fake rock at all while the player stands in the open there
-            boolean open = cfg.openTerrainBypass && cfg.surfaceHiding && v.mode == WorldMode.SPLIT && !v.deep
-                    && (v.effective() != v ? v.effective().openTerrain : isOpenFlatTerrain(player, level, v.openTerrain));
-            if (open != v.openTerrain) {
-                v.openTerrain = open;
-                v.dirty = true;
-                v.blockEpoch++;
-                scheduleResendAll(v, false); // chunks built under the other rule must be rebuilt
-            }
             if (v.inFlight && tick - v.lastComputeTick > 200) {
                 v.inFlight = false;
                 v.generation++;
@@ -395,7 +385,7 @@ public final class GuardianManager {
         if (!candidates.isEmpty()) {
             candidates.sort((a, b) -> Double.compare(b.priority, a.priority));
             int budget = cfg.smartScheduling ? cfg.maxSchedulesPerTick : Integer.MAX_VALUE;
-            int maxInFlight = cfg.smartScheduling ? cfg.workerThreads * 4 : Integer.MAX_VALUE;
+            int maxInFlight = workers == null ? 0 : workers.getCorePoolSize() * 2;
             for (Candidate c : candidates) {
                 if (budget <= 0 || inFlight >= maxInFlight) break;
                 scheduleAsync(c.view, level(c.view.player.getWorld()), cfg);
@@ -418,7 +408,7 @@ public final class GuardianManager {
                 v.aboveGround ? cfg.undergroundDepth : -1, closeDist2(v, cfg),
                 cfg.playerRevealRadius,
                 extended ? (int) Math.round(cfg.extendedFloodRadius * Math.min(1.0, LoadGovernor.floodRadius() / (double) cfg.floodRadius)) : 0,
-                cfg.extendedNodeCap, skyMinY(v, cfg), cfg.baseShellDepth, cfg.voidBehindShell,
+                cfg.extendedNodeCap, skyMinY(v, cfg), cfg.sealedBaseProtection,
                 cfg.lineOfSightOres);
     }
 
@@ -464,7 +454,8 @@ public final class GuardianManager {
                 long t0 = System.nanoTime();
                 RevealMap map = FloodCaster.compute(grid, eye.x, eye.y, eye.z, look.x, look.y, look.z,
                         radius, cap, shell, predict);
-                Long2ObjectOpenHashMap<ShortArrayList> cand = old == null ? null : diffCandidates(v, old, map, grid, null);
+                Long2ObjectOpenHashMap<ShortArrayList> cand = old == null || old.base != map.base
+                        ? null : diffCandidates(v, old, map, grid, null);
                 RESULTS.add(new Result(v, gen, map, old, cand, System.nanoTime() - t0));
             } catch (Throwable t) {
                 GuardianPlugin.LOGGER.error("Flood-cast failed", t);
@@ -500,7 +491,7 @@ public final class GuardianManager {
         RevealMap next = overlay != null ? RevealMap.merge(r.map, overlay) : r.map;
         // sticky reveal: what you just walked past stays loaded until you are stickyRevealRadius away
         // (re-hiding it right away only makes the client rebuild sections = render lag)
-        if (current != null && GuardianConfig.get().stickyRevealRadius > 0) {
+        if (current != null && !current.base && !next.base && GuardianConfig.get().stickyRevealRadius > 0) {
             // flying fast (elytra): keep a longer trail, re-hiding what you just flew past is pure render churn
             double speed = Math.sqrt(v.velX * v.velX + v.velY * v.velY + v.velZ * v.velZ);
             double sticky = Math.min(160, GuardianConfig.get().stickyRevealRadius + speed * 60);
@@ -509,6 +500,10 @@ public final class GuardianManager {
         }
         v.reveal = next;
         if (current == null) return;
+        if (current.base != next.base) {
+            scheduleResendAll(v, false);
+            return;
+        }
         ServerLevel level = level(v.player.getWorld());
         Long2ObjectOpenHashMap<ShortArrayList> cand;
         if (r.old != null && r.candidates != null) {
@@ -651,7 +646,12 @@ public final class GuardianManager {
                         if (fake == real) continue;
                         boolean realSolid = real.blocksMotion();
                         if (realSolid && BlockRules.isHideable(real)) continue; // never uncover an ore for this
-                        if (!collisionDiffers(real, fake, level, new BlockPos(x, y, z), context)) continue;
+                        BlockPos pos = new BlockPos(x, y, z);
+                        if (!collisionDiffers(real, fake, level, pos, context)) continue;
+                        if (current.base && !real.getCollisionShape(level, pos, context).isEmpty()
+                                && !Visibility.touchesVisibleAir(current, x, y, z)) continue;
+                        if (current.base && real.getCollisionShape(level, pos, context).isEmpty()
+                                && !new AABB(pos).intersects(body)) continue;
                         if (patch == null) {
                             patch = new RevealMap();
                             cand = new Long2ObjectOpenHashMap<>();
@@ -752,36 +752,6 @@ public final class GuardianManager {
         if (top == BlockReader.UNKNOWN) return true;
         double line = top - cfg.undergroundDepth;
         return wasAbove ? eyeY >= line - hyst : eyeY >= line + hyst;
-    }
-
-    /**
-     * Biomes with an open flat surface: oceans, flat grass and desert (plus their beaches). The fake-rock ceiling is
-     * visible from those surfaces and there is nothing to hide under a flat horizon, so these players get real blocks.
-     */
-    private static final Set<String> OPEN_TERRAIN_BIOMES = Set.of(
-            "ocean", "deep_ocean", "warm_ocean", "lukewarm_ocean", "deep_lukewarm_ocean",
-            "cold_ocean", "deep_cold_ocean", "frozen_ocean", "deep_frozen_ocean",
-            "plains", "sunflower_plains", "snowy_plains", "meadow",
-            "desert", "beach", "snowy_beach");
-
-    /**
-     * Standing in the open on flat terrain: the biome is one of OPEN_TERRAIN_BIOMES and the eyes are above the ground
-     * of the player's own column. surfaceTop is the first free block over whatever is highest in that column, so a
-     * cave, a shaft or a roofed base drops the flag automatically; standing on the ground puts the eye ~1.6 above it.
-     * `wasOpen` gives the rule hysteresis: every toggle rebuilds every chunk this client has, so a jump at the
-     * boundary must not flip it.
-     */
-    static boolean isOpenFlatTerrain(Player player, ServerLevel level, boolean wasOpen) {
-        if (player.getGameMode() == GameMode.SPECTATOR) return false;
-        int bx = player.getLocation().getBlockX();
-        int by = Math.max(level.getMinY(), Math.min(level.getMaxY(), player.getLocation().getBlockY()));
-        int bz = player.getLocation().getBlockZ();
-        String biome = player.getWorld().getBiome(bx, by, bz).getKey().getKey();
-        if (!OPEN_TERRAIN_BIOMES.contains(biome)) return false;
-        int top = BlockReader.live(level).surfaceTop(bx, bz);
-        if (top == BlockReader.UNKNOWN) return false;
-        double eye = player.getEyeLocation().getY();
-        return wasOpen ? eye >= top - 0.5 : eye >= top + 1.0;
     }
 
     // ------------------------------------------------------------------ piston doors
@@ -1070,6 +1040,10 @@ public final class GuardianManager {
 
     private static void applyDiff(PlayerView v, ServerLevel level, RevealMap oldMap, RevealMap newMap,
                                   Long2ObjectOpenHashMap<ShortArrayList> candidates, boolean urgent) {
+        if (oldMap.base != newMap.base) {
+            scheduleResendAll(v, false);
+            return;
+        }
         v.statDiffs++;
         Map<Long, BitSet> lightChanges = new HashMap<>();
         List<Packet<?>> beUpdates = new ArrayList<>();
@@ -1104,7 +1078,7 @@ public final class GuardianManager {
                 BlockState before = Visibility.viewState(v, oldMap, live, x, y, z, real);
                 BlockState after = Visibility.viewState(v, newMap, live, x, y, z, real);
                 if (before == after) continue;
-                if (before == real && after != real && (urgent ? 32 * 32 : rehide2) >= 0) {
+                if (!newMap.base && before == real && after != real && (urgent ? 32 * 32 : rehide2) >= 0) {
                     // moving on: re-hiding something this client already saw protects nothing (it's known) and makes
                     // walls flicker. Urgent diffs (a piston door closing, a hole being sealed) re-hide within 32 blocks. Later
                     // changes there are still withheld, because the cell counts as hidden again.
@@ -1130,7 +1104,7 @@ public final class GuardianManager {
                 double dx = bx + 8 - px, dy = by + 8 - py, dz = bz + 8 - pz;
                 batches.add(new Object[]{key, packets, dx * dx + dy * dy + dz * dz});
             }
-            if ((oldMap.section(key) != null) != (newMap.section(key) != null)) {
+            if (newMap.base || (oldMap.section(key) != null) != (newMap.section(key) != null)) {
                 lightChanges.computeIfAbsent(chunkKey, k -> new BitSet()).set(sy - (bottomSection - 1));
             }
         }
